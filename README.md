@@ -22,3 +22,13 @@ We are very very early in this project. Expect bugs.
 We are not accepting contributions yet.
 
 Need support? Join the [Discord](https://discord.gg/jn4EGJjrvv).
+
+## Local fork direction
+
+This local fork is being used as a GUI spike for stock Every Code.
+
+- Target binary: `code`
+- Engine repo: `/Users/cbusillo/Developer/code`
+- Active local docs:
+  - `docs/repo-direction.md`
+  - `docs/every-code-integration-plan.md`
