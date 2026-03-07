@@ -14,6 +14,8 @@ Code.
 Prove that `t3code` can drive real Every Code sessions without depending on the
 archived ECC-native work.
 
+For the hands-on startup checklist, see `docs/first-spike-checklist.md`.
+
 ## Initial Adaptation Surface
 
 - `apps/server/src/codexAppServerManager.ts`

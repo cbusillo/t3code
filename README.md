@@ -32,3 +32,4 @@ This local fork is being used as a GUI spike for stock Every Code.
 - Active local docs:
   - `docs/repo-direction.md`
   - `docs/every-code-integration-plan.md`
+  - `docs/first-spike-checklist.md`
