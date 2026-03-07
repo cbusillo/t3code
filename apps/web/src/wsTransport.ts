@@ -1,5 +1,6 @@
 import { WebSocketResponse, WsPush, WsResponse } from "@t3tools/contracts";
 import { Cause, Schema } from "effect";
+import { resolveServerWsUrl } from "./serverOrigin";
 
 type PushListener = (data: unknown) => void;
 
@@ -11,7 +12,9 @@ interface PendingRequest {
 
 const REQUEST_TIMEOUT_MS = 60_000;
 const RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000];
-const decodeWsResponseFromJson = Schema.decodeUnknownExit(Schema.fromJsonString(WsResponse));
+const decodeWsResponseFromJson = Schema.decodeUnknownExit(
+  Schema.fromJsonString(WsResponse),
+);
 const isWsPushEnvelope = Schema.is(WsPush);
 const isWebSocketResponseEnvelope = Schema.is(WebSocketResponse);
 
@@ -34,17 +37,7 @@ export class WsTransport {
   private readonly url: string;
 
   constructor(url?: string) {
-    const bridgeUrl = window.desktopBridge?.getWsUrl();
-    // In dev mode, VITE_WS_URL points to the server's WebSocket endpoint.
-    // In production, the page is served by the WS server on the same host:port.
-    const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
-    this.url =
-      url ??
-      (bridgeUrl && bridgeUrl.length > 0
-        ? bridgeUrl
-        : envUrl && envUrl.length > 0
-          ? envUrl
-          : `ws://${window.location.hostname}:${window.location.port}`);
+    this.url = resolveServerWsUrl(url);
     this.connect();
   }
 
@@ -53,7 +46,8 @@ export class WsTransport {
       throw new Error("Request method is required");
     }
     const id = String(this.nextId++);
-    const body = params != null ? { ...params, _tag: method } : { _tag: method };
+    const body =
+      params != null ? { ...params, _tag: method } : { _tag: method };
     const message: WsRequestEnvelope = { id, body };
 
     return new Promise<T>((resolve, reject) => {
@@ -201,8 +195,9 @@ export class WsTransport {
     if (this.disposed) return;
 
     const delay =
-      RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)] ??
-      RECONNECT_DELAYS_MS[0]!;
+      RECONNECT_DELAYS_MS[
+        Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)
+      ] ?? RECONNECT_DELAYS_MS[0]!;
 
     this.reconnectAttempt++;
     this.reconnectTimer = setTimeout(() => {

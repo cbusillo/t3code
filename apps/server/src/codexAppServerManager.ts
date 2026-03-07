@@ -1,6 +1,12 @@
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
+import {
+  type ChildProcessWithoutNullStreams,
+  spawn,
+  spawnSync,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
 import readline from "node:readline";
 
 import {
@@ -21,6 +27,12 @@ import {
 } from "@t3tools/contracts";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import { Effect, ServiceMap } from "effect";
+
+import {
+  formatCodexCliUpgradeMessage,
+  isCodexCliVersionSupported,
+  parseCodexCliVersion,
+} from "./provider/codexCliVersion";
 
 type PendingRequestKey = string;
 
@@ -56,14 +68,33 @@ interface CodexUserInputAnswer {
   answers: string[];
 }
 
+type CodexProtocolVariant = "codex-v2" | "code-legacy";
+
+interface LegacyTurnSnapshot {
+  id: TurnId;
+  items: unknown[];
+}
+
+interface PendingLegacyTurnStart {
+  timeout: ReturnType<typeof setTimeout>;
+  legacyTurnCount: number;
+  resolve: (turnId: TurnId) => void;
+  reject: (error: Error) => void;
+}
+
 interface CodexSessionContext {
   session: ProviderSession;
   account: CodexAccountSnapshot;
+  protocolVariant: CodexProtocolVariant;
   child: ChildProcessWithoutNullStreams;
   output: readline.Interface;
   pending: Map<PendingRequestKey, PendingRequest>;
   pendingApprovals: Map<ApprovalRequestId, PendingApprovalRequest>;
   pendingUserInputs: Map<ApprovalRequestId, PendingUserInputRequest>;
+  legacyRolloutPath?: string;
+  legacySubscriptionId?: string;
+  legacyTurns: LegacyTurnSnapshot[];
+  pendingLegacyTurnStart: PendingLegacyTurnStart | undefined;
   nextRequestId: number;
   stopping: boolean;
 }
@@ -153,9 +184,19 @@ const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS = [
   "unknown thread",
   "does not exist",
 ];
+const CODEX_VERSION_CHECK_TIMEOUT_MS = 4_000;
+const DEFAULT_CODEX_APP_SERVER_BINARY = "code";
 const CODEX_DEFAULT_MODEL = "gpt-5.3-codex";
 const CODEX_SPARK_MODEL = "gpt-5.3-codex-spark";
-const CODEX_SPARK_DISABLED_PLAN_TYPES = new Set<CodexPlanType>(["free", "go", "plus"]);
+const CODEX_SPARK_DISABLED_PLAN_TYPES = new Set<CodexPlanType>([
+  "free",
+  "go",
+  "plus",
+]);
+
+function codexCwdIsInvalid(cwd: string): boolean {
+  return !existsSync(cwd);
+}
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object") {
@@ -168,7 +209,9 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-export function readCodexAccountSnapshot(response: unknown): CodexAccountSnapshot {
+export function readCodexAccountSnapshot(
+  response: unknown,
+): CodexAccountSnapshot {
   const record = asObject(response);
   const account = asObject(record?.account) ?? record;
   const accountType = asString(account?.type);
@@ -349,6 +392,37 @@ function mapCodexRuntimeMode(runtimeMode: RuntimeMode): {
   };
 }
 
+function mapLegacySandboxPolicy(runtimeMode: RuntimeMode):
+  | { type: "danger-full-access" }
+  | {
+      type: "workspace-write";
+      writable_roots: [];
+      network_access: false;
+      exclude_tmpdir_env_var: false;
+      exclude_slash_tmp: false;
+      allow_git_writes: false;
+    } {
+  if (runtimeMode === "approval-required") {
+    return {
+      type: "workspace-write",
+      writable_roots: [],
+      network_access: false,
+      exclude_tmpdir_env_var: false,
+      exclude_slash_tmp: false,
+      allow_git_writes: false,
+    };
+  }
+
+  return { type: "danger-full-access" };
+}
+
+function resolveCodexProtocolVariant(binaryPath: string): CodexProtocolVariant {
+  const binaryName = basename(binaryPath)
+    .replace(/\.exe$/i, "")
+    .toLowerCase();
+  return binaryName === "code" ? "code-legacy" : "codex-v2";
+}
+
 export function resolveCodexModelForAccount(
   model: string | undefined,
   account: CodexAccountSnapshot,
@@ -368,7 +442,9 @@ export function resolveCodexModelForAccount(
 function killChildTree(child: ChildProcessWithoutNullStreams): void {
   if (process.platform === "win32" && child.pid !== undefined) {
     try {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+      });
       return;
     } catch {
       // fallback to direct kill
@@ -443,14 +519,18 @@ function toCodexUserInputAnswer(value: unknown): CodexUserInputAnswer {
   }
 
   if (Array.isArray(value)) {
-    const answers = value.filter((entry): entry is string => typeof entry === "string");
+    const answers = value.filter(
+      (entry): entry is string => typeof entry === "string",
+    );
     return { answers };
   }
 
   if (value && typeof value === "object") {
     const maybeAnswers = (value as { answers?: unknown }).answers;
     if (Array.isArray(maybeAnswers)) {
-      const answers = maybeAnswers.filter((entry): entry is string => typeof entry === "string");
+      const answers = maybeAnswers.filter(
+        (entry): entry is string => typeof entry === "string",
+      );
       return { answers };
     }
   }
@@ -469,7 +549,9 @@ function toCodexUserInputAnswers(
   );
 }
 
-export function classifyCodexStderrLine(rawLine: string): { message: string } | null {
+export function classifyCodexStderrLine(
+  rawLine: string,
+): { message: string } | null {
   const line = rawLine.replaceAll(ANSI_ESCAPE_REGEX, "").trim();
   if (!line) {
     return null;
@@ -482,7 +564,9 @@ export function classifyCodexStderrLine(rawLine: string): { message: string } | 
       return null;
     }
 
-    const isBenignError = BENIGN_ERROR_LOG_SNIPPETS.some((snippet) => line.includes(snippet));
+    const isBenignError = BENIGN_ERROR_LOG_SNIPPETS.some((snippet) =>
+      line.includes(snippet),
+    );
     if (isBenignError) {
       return null;
     }
@@ -492,12 +576,16 @@ export function classifyCodexStderrLine(rawLine: string): { message: string } | 
 }
 
 export function isRecoverableThreadResumeError(error: unknown): boolean {
-  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const message = (
+    error instanceof Error ? error.message : String(error)
+  ).toLowerCase();
   if (!message.includes("thread/resume")) {
     return false;
   }
 
-  return RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS.some((snippet) => message.includes(snippet));
+  return RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS.some((snippet) =>
+    message.includes(snippet),
+  );
 }
 
 export interface CodexAppServerManagerEvents {
@@ -507,13 +595,71 @@ export interface CodexAppServerManagerEvents {
 export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEvents> {
   private readonly sessions = new Map<ThreadId, CodexSessionContext>();
 
-  private runPromise: (effect: Effect.Effect<unknown, never>) => Promise<unknown>;
+  private runPromise: (
+    effect: Effect.Effect<unknown, never>,
+  ) => Promise<unknown>;
   constructor(services?: ServiceMap.ServiceMap<never>) {
     super();
-    this.runPromise = services ? Effect.runPromiseWith(services) : Effect.runPromise;
+    this.runPromise = services
+      ? Effect.runPromiseWith(services)
+      : Effect.runPromise;
   }
 
-  async startSession(input: CodexAppServerStartSessionInput): Promise<ProviderSession> {
+  assertSupportedCodexCliVersion(input: {
+    readonly binaryPath: string;
+    readonly cwd: string;
+    readonly homePath?: string;
+  }): void {
+    if (codexCwdIsInvalid(input.cwd)) {
+      throw new Error(
+        `Cannot start Codex CLI with non-existent working directory: ${input.cwd}.`,
+      );
+    }
+
+    const result = spawnSync(input.binaryPath, ["--version"], {
+      cwd: input.cwd,
+      env: {
+        ...process.env,
+        ...(input.homePath ? { CODEX_HOME: input.homePath } : {}),
+      },
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: CODEX_VERSION_CHECK_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
+
+    if (result.error) {
+      const spawnError = result.error as NodeJS.ErrnoException;
+      if (spawnError.code === "ENOENT") {
+        throw new Error(
+          `Codex CLI (${input.binaryPath}) is not installed or not executable.`,
+        );
+      }
+      throw new Error(
+        `Failed to execute Codex CLI version check: ${result.error.message || String(result.error)}`,
+      );
+    }
+
+    const stdout = result.stdout ?? "";
+    const stderr = result.stderr ?? "";
+    if (result.status !== 0) {
+      const detail =
+        stderr.trim() ||
+        stdout.trim() ||
+        `Command exited with code ${result.status}.`;
+      throw new Error(`Codex CLI version check failed. ${detail}`);
+    }
+
+    const parsedVersion = parseCodexCliVersion(`${stdout}\n${stderr}`);
+    if (parsedVersion && !isCodexCliVersionSupported(parsedVersion)) {
+      throw new Error(formatCodexCliUpgradeMessage(parsedVersion));
+    }
+  }
+
+  async startSession(
+    input: CodexAppServerStartSessionInput,
+  ): Promise<ProviderSession> {
     const threadId = input.threadId;
     const now = new Date().toISOString();
     let context: CodexSessionContext | undefined;
@@ -533,8 +679,16 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       };
 
       const codexOptions = readCodexProviderOptions(input);
-      const codexBinaryPath = codexOptions.binaryPath ?? "codex";
+      const codexBinaryPath = resolveCodexAppServerBinaryPath(codexOptions);
+      const protocolVariant = resolveCodexProtocolVariant(codexBinaryPath);
       const codexHomePath = codexOptions.homePath;
+      if (protocolVariant !== "code-legacy") {
+        this.assertSupportedCodexCliVersion({
+          binaryPath: codexBinaryPath,
+          cwd: resolvedCwd,
+          ...(codexHomePath ? { homePath: codexHomePath } : {}),
+        });
+      }
       const child = spawn(codexBinaryPath, ["app-server"], {
         cwd: resolvedCwd,
         env: {
@@ -553,11 +707,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           planType: null,
           sparkEnabled: true,
         },
+        protocolVariant,
         child,
         output,
         pending: new Map(),
         pendingApprovals: new Map(),
         pendingUserInputs: new Map(),
+        legacyTurns: [],
+        pendingLegacyTurnStart: undefined,
         nextRequestId: 1,
         stopping: false,
       };
@@ -565,19 +722,37 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       this.sessions.set(threadId, context);
       this.attachProcessListeners(context);
 
-      this.emitLifecycleEvent(context, "session/connecting", "Starting codex app-server");
+      this.emitLifecycleEvent(
+        context,
+        "session/connecting",
+        "Starting codex app-server",
+      );
 
-      await this.sendRequest(context, "initialize", buildCodexInitializeParams());
+      await this.sendRequest(
+        context,
+        "initialize",
+        buildCodexInitializeParams(),
+      );
 
       this.writeMessage(context, { method: "initialized" });
-      try {
-        const modelListResponse = await this.sendRequest(context, "model/list", {});
-        console.log("codex model/list response", modelListResponse);
-      } catch (error) {
-        console.log("codex model/list failed", error);
+      if (protocolVariant !== "code-legacy") {
+        try {
+          const modelListResponse = await this.sendRequest(
+            context,
+            "model/list",
+            {},
+          );
+          console.log("codex model/list response", modelListResponse);
+        } catch (error) {
+          console.log("codex model/list failed", error);
+        }
       }
       try {
-        const accountReadResponse = await this.sendRequest(context, "account/read", {});
+        const accountReadResponse = await this.sendRequest(
+          context,
+          "account/read",
+          {},
+        );
         console.log("codex account/read response", accountReadResponse);
         context.account = readCodexAccountSnapshot(accountReadResponse);
         console.log("codex subscription status", {
@@ -595,15 +770,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       );
       const sessionOverrides = {
         model: normalizedModel ?? null,
-        ...(input.serviceTier !== undefined ? { serviceTier: input.serviceTier } : {}),
+        ...(input.serviceTier !== undefined
+          ? { serviceTier: input.serviceTier }
+          : {}),
         cwd: input.cwd ?? null,
         ...mapCodexRuntimeMode(input.runtimeMode ?? "full-access"),
       };
 
-      const threadStartParams = {
-        ...sessionOverrides,
-        experimentalRawEvents: false,
-      };
       const resumeThreadId = readResumeThreadId(input);
       this.emitLifecycleEvent(
         context,
@@ -618,67 +791,111 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         requestedModel: normalizedModel ?? null,
         requestedCwd: resolvedCwd,
         resumeThreadId: resumeThreadId ?? null,
+        protocolVariant,
       }).pipe(this.runPromise);
 
-      let threadOpenMethod: "thread/start" | "thread/resume" = "thread/start";
-      let threadOpenResponse: unknown;
-      if (resumeThreadId) {
-        try {
-          threadOpenMethod = "thread/resume";
-          threadOpenResponse = await this.sendRequest(context, "thread/resume", {
-            ...sessionOverrides,
-            threadId: resumeThreadId,
-          });
-        } catch (error) {
-          if (!isRecoverableThreadResumeError(error)) {
-            this.emitErrorEvent(
-              context,
-              "session/threadResumeFailed",
-              error instanceof Error ? error.message : "Codex thread resume failed.",
-            );
-            await Effect.logWarning("codex app-server thread resume failed", {
-              threadId,
-              requestedRuntimeMode: input.runtimeMode,
-              resumeThreadId,
-              recoverable: false,
-              cause: error instanceof Error ? error.message : String(error),
-            }).pipe(this.runPromise);
-            throw error;
-          }
-
-          threadOpenMethod = "thread/start";
-          this.emitLifecycleEvent(
-            context,
-            "session/threadResumeFallback",
-            `Could not resume thread ${resumeThreadId}; started a new thread instead.`,
-          );
-          await Effect.logWarning("codex app-server thread resume fell back to fresh start", {
-            threadId,
-            requestedRuntimeMode: input.runtimeMode,
-            resumeThreadId,
-            recoverable: true,
-            cause: error instanceof Error ? error.message : String(error),
-          }).pipe(this.runPromise);
-          threadOpenResponse = await this.sendRequest(context, "thread/start", threadStartParams);
-        }
+      let providerThreadId: string;
+      let threadOpenMethod: string;
+      let rolloutPath: string | undefined;
+      if (protocolVariant === "code-legacy") {
+        const legacyStart = await this.startLegacyConversation(context, {
+          cwd: resolvedCwd,
+          ...(normalizedModel ? { model: normalizedModel } : {}),
+          resumeCursor: input.resumeCursor,
+          runtimeMode: input.runtimeMode,
+        });
+        providerThreadId = legacyStart.threadId;
+        threadOpenMethod = legacyStart.method;
+        rolloutPath = legacyStart.rolloutPath;
       } else {
+        const threadStartParams = {
+          ...sessionOverrides,
+          experimentalRawEvents: false,
+        };
+        let threadOpenResponse: unknown;
         threadOpenMethod = "thread/start";
-        threadOpenResponse = await this.sendRequest(context, "thread/start", threadStartParams);
-      }
+        if (resumeThreadId) {
+          try {
+            threadOpenMethod = "thread/resume";
+            threadOpenResponse = await this.sendRequest(
+              context,
+              "thread/resume",
+              {
+                ...sessionOverrides,
+                threadId: resumeThreadId,
+              },
+            );
+          } catch (error) {
+            if (!isRecoverableThreadResumeError(error)) {
+              this.emitErrorEvent(
+                context,
+                "session/threadResumeFailed",
+                error instanceof Error
+                  ? error.message
+                  : "Codex thread resume failed.",
+              );
+              await Effect.logWarning("codex app-server thread resume failed", {
+                threadId,
+                requestedRuntimeMode: input.runtimeMode,
+                resumeThreadId,
+                recoverable: false,
+                cause: error instanceof Error ? error.message : String(error),
+              }).pipe(this.runPromise);
+              throw error;
+            }
 
-      const threadOpenRecord = this.readObject(threadOpenResponse);
-      const threadIdRaw =
-        this.readString(this.readObject(threadOpenRecord, "thread"), "id") ??
-        this.readString(threadOpenRecord, "threadId");
-      if (!threadIdRaw) {
-        throw new Error(`${threadOpenMethod} response did not include a thread id.`);
+            threadOpenMethod = "thread/start";
+            this.emitLifecycleEvent(
+              context,
+              "session/threadResumeFallback",
+              `Could not resume thread ${resumeThreadId}; started a new thread instead.`,
+            );
+            await Effect.logWarning(
+              "codex app-server thread resume fell back to fresh start",
+              {
+                threadId,
+                requestedRuntimeMode: input.runtimeMode,
+                resumeThreadId,
+                recoverable: true,
+                cause: error instanceof Error ? error.message : String(error),
+              },
+            ).pipe(this.runPromise);
+            threadOpenResponse = await this.sendRequest(
+              context,
+              "thread/start",
+              threadStartParams,
+            );
+          }
+        } else {
+          threadOpenResponse = await this.sendRequest(
+            context,
+            "thread/start",
+            threadStartParams,
+          );
+        }
+
+        const threadOpenRecord = this.readObject(threadOpenResponse);
+        const threadIdRaw =
+          this.readString(this.readObject(threadOpenRecord, "thread"), "id") ??
+          this.readString(threadOpenRecord, "threadId");
+        if (!threadIdRaw) {
+          throw new Error(
+            `${threadOpenMethod} response did not include a thread id.`,
+          );
+        }
+        providerThreadId = threadIdRaw;
       }
-      const providerThreadId = threadIdRaw;
 
       this.updateSession(context, {
         status: "ready",
-        resumeCursor: { threadId: providerThreadId },
+        resumeCursor: {
+          threadId: providerThreadId,
+          ...(rolloutPath ? { rolloutPath } : {}),
+        },
       });
+      if (rolloutPath) {
+        context.legacyRolloutPath = rolloutPath;
+      }
       this.emitLifecycleEvent(
         context,
         "session/threadOpenResolved",
@@ -690,11 +907,19 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         requestedResumeThreadId: resumeThreadId ?? null,
         resolvedThreadId: providerThreadId,
         requestedRuntimeMode: input.runtimeMode,
+        protocolVariant,
       }).pipe(this.runPromise);
-      this.emitLifecycleEvent(context, "session/ready", `Connected to thread ${providerThreadId}`);
+      this.emitLifecycleEvent(
+        context,
+        "session/ready",
+        `Connected to thread ${providerThreadId}`,
+      );
       return { ...context.session };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to start Codex session.";
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Failed to start Codex session.";
       if (context) {
         this.updateSession(context, {
           status: "error",
@@ -717,11 +942,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  async sendTurn(input: CodexAppServerSendTurnInput): Promise<ProviderTurnStartResult> {
+  async sendTurn(
+    input: CodexAppServerSendTurnInput,
+  ): Promise<ProviderTurnStartResult> {
     const context = this.requireSession(input.threadId);
 
     const turnInput: Array<
-      { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string }
+      | { type: "text"; text: string; text_elements: [] }
+      | { type: "image"; url: string }
     > = [];
     if (input.input) {
       turnInput.push({
@@ -753,7 +981,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const turnStartParams: {
       threadId: string;
       input: Array<
-        { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string }
+        | { type: "text"; text: string; text_elements: [] }
+        | { type: "image"; url: string }
       >;
       model?: string;
       serviceTier?: string | null;
@@ -784,7 +1013,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       turnStartParams.effort = input.effort;
     }
     const collaborationMode = buildCodexCollaborationMode({
-      ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+      ...(input.interactionMode !== undefined
+        ? { interactionMode: input.interactionMode }
+        : {}),
       ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
       ...(input.effort !== undefined ? { effort: input.effort } : {}),
     });
@@ -795,22 +1026,63 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       turnStartParams.collaborationMode = collaborationMode;
     }
 
-    const response = await this.sendRequest(context, "turn/start", turnStartParams);
+    let turnId: TurnId;
+    if (context.protocolVariant === "code-legacy") {
+      const legacyTurnStart = this.waitForLegacyTurnStart(context);
+      try {
+        await this.sendRequest(context, "sendUserTurn", {
+          conversationId: providerThreadId,
+          items: turnInput.map((entry) =>
+            entry.type === "text"
+              ? { type: "text", data: { text: entry.text, text_elements: [] } }
+              : { type: "image", data: { image_url: entry.url } },
+          ),
+          cwd: context.session.cwd ?? process.cwd(),
+          approvalPolicy: mapCodexRuntimeMode(context.session.runtimeMode)
+            .approvalPolicy,
+          sandboxPolicy: mapLegacySandboxPolicy(context.session.runtimeMode),
+          model:
+            normalizedModel ?? context.session.model ?? CODEX_DEFAULT_MODEL,
+          effort: input.effort ?? null,
+          summary: "auto",
+          outputSchema: null,
+        });
+      } catch (error) {
+        this.cancelPendingLegacyTurnStart(
+          context,
+          new Error(
+            "Legacy turn start was cancelled before the turn request completed.",
+          ),
+        );
+        await legacyTurnStart.catch(() => undefined);
+        throw error;
+      }
+      this.tryResolvePendingLegacyTurnStartFromContext(context);
+      turnId = await legacyTurnStart;
+    } else {
+      const response = await this.sendRequest(
+        context,
+        "turn/start",
+        turnStartParams,
+      );
 
-    const turn = this.readObject(this.readObject(response), "turn");
-    const turnIdRaw = this.readString(turn, "id");
-    if (!turnIdRaw) {
-      throw new Error("turn/start response did not include a turn id.");
+      const turn = this.readObject(this.readObject(response), "turn");
+      const turnIdRaw = this.readString(turn, "id");
+      if (!turnIdRaw) {
+        throw new Error("turn/start response did not include a turn id.");
+      }
+      turnId = TurnId.makeUnsafe(turnIdRaw);
     }
-    const turnId = TurnId.makeUnsafe(turnIdRaw);
 
-    this.updateSession(context, {
-      status: "running",
-      activeTurnId: turnId,
-      ...(context.session.resumeCursor !== undefined
-        ? { resumeCursor: context.session.resumeCursor }
-        : {}),
-    });
+    if (context.protocolVariant !== "code-legacy") {
+      this.updateSession(context, {
+        status: "running",
+        activeTurnId: turnId,
+        ...(context.session.resumeCursor !== undefined
+          ? { resumeCursor: context.session.resumeCursor }
+          : {}),
+      });
+    }
 
     return {
       threadId: context.session.threadId,
@@ -823,6 +1095,21 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
   async interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void> {
     const context = this.requireSession(threadId);
+    if (context.protocolVariant === "code-legacy") {
+      const providerThreadId = readResumeThreadId({
+        threadId: context.session.threadId,
+        runtimeMode: context.session.runtimeMode,
+        resumeCursor: context.session.resumeCursor,
+      });
+      if (!providerThreadId) {
+        return;
+      }
+
+      await this.sendRequest(context, "interruptConversation", {
+        conversationId: providerThreadId,
+      });
+      return;
+    }
     const effectiveTurnId = turnId ?? context.session.activeTurnId;
 
     const providerThreadId = readResumeThreadId({
@@ -842,6 +1129,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
   async readThread(threadId: ThreadId): Promise<CodexThreadSnapshot> {
     const context = this.requireSession(threadId);
+    if (context.protocolVariant === "code-legacy") {
+      return this.buildLegacyThreadSnapshot(context);
+    }
     const providerThreadId = readResumeThreadId({
       threadId: context.session.threadId,
       runtimeMode: context.session.runtimeMode,
@@ -858,8 +1148,16 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return this.parseThreadSnapshot("thread/read", response);
   }
 
-  async rollbackThread(threadId: ThreadId, numTurns: number): Promise<CodexThreadSnapshot> {
+  async rollbackThread(
+    threadId: ThreadId,
+    numTurns: number,
+  ): Promise<CodexThreadSnapshot> {
     const context = this.requireSession(threadId);
+    if (context.protocolVariant === "code-legacy") {
+      throw new Error(
+        "thread/rollback is not supported by the stock code app-server protocol.",
+      );
+    }
     const providerThreadId = readResumeThreadId({
       threadId: context.session.threadId,
       runtimeMode: context.session.runtimeMode,
@@ -881,6 +1179,303 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       activeTurnId: undefined,
     });
     return this.parseThreadSnapshot("thread/rollback", response);
+  }
+
+  private async startLegacyConversation(
+    context: CodexSessionContext,
+    input: {
+      readonly cwd: string;
+      readonly model?: string;
+      readonly resumeCursor?: unknown;
+      readonly runtimeMode: RuntimeMode;
+    },
+  ): Promise<{
+    threadId: string;
+    method: "newConversation" | "resumeConversation";
+    rolloutPath: string;
+  }> {
+    const rolloutPath = readResumeCursorRolloutPath(input.resumeCursor);
+    if (rolloutPath) {
+      const response = await this.sendRequest(context, "resumeConversation", {
+        path: rolloutPath,
+        overrides: {
+          ...(input.model ? { model: input.model } : {}),
+          cwd: input.cwd,
+          ...mapCodexRuntimeMode(input.runtimeMode),
+        },
+      });
+      const threadId = this.readString(
+        this.readObject(response),
+        "conversationId",
+      );
+      if (!threadId) {
+        throw new Error(
+          "resumeConversation response did not include a conversation id.",
+        );
+      }
+      const initialMessages =
+        this.readArray(this.readObject(response), "initialMessages") ?? [];
+      this.seedLegacyTurnsFromHistory(context, initialMessages);
+      if (context.legacyTurns.length === 0) {
+        context.legacyTurns = this.readLegacyTurnsFromRolloutPath(
+          context,
+          rolloutPath,
+        );
+      }
+      await this.attachLegacyConversationListener(context, threadId);
+      return { threadId, method: "resumeConversation", rolloutPath };
+    }
+
+    const response = await this.sendRequest(context, "newConversation", {
+      ...(input.model ? { model: input.model } : {}),
+      cwd: input.cwd,
+      ...mapCodexRuntimeMode(input.runtimeMode),
+    });
+    const responseRecord = this.readObject(response);
+    const threadId = this.readString(responseRecord, "conversationId");
+    const nextRolloutPath = this.readString(responseRecord, "rolloutPath");
+    if (!threadId || !nextRolloutPath) {
+      throw new Error(
+        "newConversation response did not include both conversation id and rollout path.",
+      );
+    }
+    await this.attachLegacyConversationListener(context, threadId);
+    return {
+      threadId,
+      method: "newConversation",
+      rolloutPath: nextRolloutPath,
+    };
+  }
+
+  private async attachLegacyConversationListener(
+    context: CodexSessionContext,
+    threadId: string,
+  ): Promise<void> {
+    const response = await this.sendRequest(
+      context,
+      "addConversationListener",
+      {
+        conversationId: threadId,
+      },
+    );
+    const subscriptionId = this.readString(
+      this.readObject(response),
+      "subscriptionId",
+    );
+    if (subscriptionId) {
+      context.legacySubscriptionId = subscriptionId;
+    }
+  }
+
+  private async waitForLegacyTurnStart(
+    context: CodexSessionContext,
+  ): Promise<TurnId> {
+    if (context.pendingLegacyTurnStart) {
+      clearTimeout(context.pendingLegacyTurnStart.timeout);
+      context.pendingLegacyTurnStart.reject(
+        new Error("Legacy turn start was superseded."),
+      );
+    }
+
+    return await new Promise<TurnId>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        if (context.pendingLegacyTurnStart?.timeout === timeout) {
+          context.pendingLegacyTurnStart = undefined;
+        }
+        reject(
+          new Error("Timed out waiting for code app-server to start the turn."),
+        );
+      }, 10_000);
+      context.pendingLegacyTurnStart = {
+        timeout,
+        legacyTurnCount: context.legacyTurns.length,
+        resolve,
+        reject,
+      };
+    });
+  }
+
+  private resolvePendingLegacyTurnStart(
+    context: CodexSessionContext,
+    turnId: TurnId | undefined,
+  ): void {
+    if (!turnId || !context.pendingLegacyTurnStart) {
+      return;
+    }
+    clearTimeout(context.pendingLegacyTurnStart.timeout);
+    context.pendingLegacyTurnStart.resolve(turnId);
+    context.pendingLegacyTurnStart = undefined;
+  }
+
+  private tryResolvePendingLegacyTurnStartFromContext(
+    context: CodexSessionContext,
+  ): void {
+    const pending = context.pendingLegacyTurnStart;
+    if (!pending) {
+      return;
+    }
+
+    if (context.session.activeTurnId) {
+      this.resolvePendingLegacyTurnStart(context, context.session.activeTurnId);
+      return;
+    }
+
+    const turn = context.legacyTurns[pending.legacyTurnCount];
+    if (turn) {
+      this.resolvePendingLegacyTurnStart(context, turn.id);
+    }
+  }
+
+  private cancelPendingLegacyTurnStart(
+    context: CodexSessionContext,
+    error: Error,
+  ): void {
+    if (!context.pendingLegacyTurnStart) {
+      return;
+    }
+    clearTimeout(context.pendingLegacyTurnStart.timeout);
+    context.pendingLegacyTurnStart.reject(error);
+    context.pendingLegacyTurnStart = undefined;
+  }
+
+  private buildLegacyThreadSnapshot(
+    context: CodexSessionContext,
+  ): CodexThreadSnapshot {
+    const providerThreadId = readResumeThreadId({
+      threadId: context.session.threadId,
+      runtimeMode: context.session.runtimeMode,
+      resumeCursor: context.session.resumeCursor,
+    });
+    if (!providerThreadId) {
+      throw new Error("Session is missing a provider resume thread id.");
+    }
+
+    return {
+      threadId: providerThreadId,
+      turns: context.legacyTurns.map((turn) => ({
+        id: turn.id,
+        items: [...turn.items],
+      })),
+    };
+  }
+
+  private seedLegacyTurnsFromHistory(
+    context: CodexSessionContext,
+    messages: unknown[],
+  ): void {
+    context.legacyTurns = [];
+    let currentTurn: LegacyTurnSnapshot | undefined;
+    for (const message of messages) {
+      const msg = this.readObject(message, "msg") ?? this.readObject(message);
+      const type = this.readString(msg, "type");
+      if (type === "task_started" || type === "turn_started") {
+        currentTurn = {
+          id: TurnId.makeUnsafe(
+            `${context.session.threadId}:turn:${context.legacyTurns.length + 1}`,
+          ),
+          items: [],
+        };
+        context.legacyTurns.push(currentTurn);
+      }
+      if (!currentTurn) {
+        continue;
+      }
+      currentTurn.items.push(message);
+    }
+  }
+
+  private readLegacyTurnsFromRolloutPath(
+    context: CodexSessionContext,
+    rolloutPath: string,
+  ): LegacyTurnSnapshot[] {
+    try {
+      const items = readFileSync(rolloutPath, "utf8")
+        .split(/\r?\n/g)
+        .filter((line) => line.trim().length > 0)
+        .map((line) => JSON.parse(line) as unknown)
+        .flatMap((entry) => {
+          const record = this.readObject(entry);
+          const type = this.readString(record, "type");
+          const payload = this.readObject(entry, "payload");
+          if (!type || !payload) {
+            return [];
+          }
+
+          return type === "event" ||
+            type === "event_msg" ||
+            type === "response_item" ||
+            type === "turn_context" ||
+            type === "compacted"
+            ? [payload]
+            : [];
+        });
+      this.seedLegacyTurnsFromHistory(context, items);
+      return context.legacyTurns;
+    } catch {
+      return [];
+    }
+  }
+
+  private updateLegacyResumeCursor(
+    context: CodexSessionContext,
+    updates: {
+      readonly threadId?: string;
+      readonly rolloutPath?: string;
+    },
+  ): void {
+    const nextThreadId =
+      normalizeProviderThreadId(updates.threadId) ??
+      readResumeThreadId({
+        threadId: context.session.threadId,
+        runtimeMode: context.session.runtimeMode,
+        resumeCursor: context.session.resumeCursor,
+      }) ??
+      context.session.threadId;
+    const nextRolloutPath =
+      updates.rolloutPath?.trim() ||
+      readResumeCursorRolloutPath(context.session.resumeCursor) ||
+      context.legacyRolloutPath;
+
+    this.updateSession(context, {
+      resumeCursor: {
+        threadId: nextThreadId,
+        ...(nextRolloutPath ? { rolloutPath: nextRolloutPath } : {}),
+      },
+    });
+  }
+
+  private trackLegacyNotification(
+    context: CodexSessionContext,
+    notification: JsonRpcNotification,
+  ): TurnId | undefined {
+    if (!notification.method.startsWith("codex/event/")) {
+      return undefined;
+    }
+
+    const payload = this.readObject(notification.params);
+    const eventId = this.readString(payload, "id");
+    const msg = this.readObject(payload, "msg");
+    const msgType = this.readString(msg, "type");
+    let turn =
+      (eventId
+        ? context.legacyTurns.find((entry) => entry.id === eventId)
+        : undefined) ?? context.legacyTurns[context.legacyTurns.length - 1];
+
+    if ((msgType === "task_started" || msgType === "turn_started") && eventId) {
+      turn = {
+        id: TurnId.makeUnsafe(eventId),
+        items: [],
+      };
+      context.legacyTurns.push(turn);
+      return turn.id;
+    }
+
+    if (!turn) {
+      return undefined;
+    }
+
+    turn.items.push(notification.params ?? null);
+    return turn.id;
   }
 
   async respondToRequest(
@@ -973,6 +1568,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context.pending.clear();
     context.pendingApprovals.clear();
     context.pendingUserInputs.clear();
+    if (context.pendingLegacyTurnStart) {
+      clearTimeout(context.pendingLegacyTurnStart.timeout);
+      context.pendingLegacyTurnStart.reject(
+        new Error("Session stopped before turn start."),
+      );
+      context.pendingLegacyTurnStart = undefined;
+    }
 
     context.output.close();
 
@@ -1109,6 +1711,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     notification: JsonRpcNotification,
   ): void {
     const route = this.readRouteFields(notification.params);
+    const legacyTurnId = this.trackLegacyNotification(context, notification);
     const textDelta =
       notification.method === "item/agentMessage/delta"
         ? this.readString(notification.params, "delta")
@@ -1121,24 +1724,93 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       threadId: context.session.threadId,
       createdAt: new Date().toISOString(),
       method: notification.method,
-      turnId: route.turnId,
+      turnId: route.turnId ?? legacyTurnId,
       itemId: route.itemId,
       textDelta,
       payload: notification.params,
     });
+
+    if (notification.method === "sessionConfigured") {
+      const rolloutPath = this.readString(
+        this.readObject(notification.params),
+        "rolloutPath",
+      );
+      if (rolloutPath) {
+        context.legacyRolloutPath = rolloutPath;
+        this.updateLegacyResumeCursor(context, { rolloutPath });
+      }
+      const initialMessages = this.readArray(
+        this.readObject(notification.params),
+        "initialMessages",
+      );
+      if (initialMessages && context.legacyTurns.length === 0) {
+        this.seedLegacyTurnsFromHistory(context, initialMessages);
+      }
+      return;
+    }
 
     if (notification.method === "thread/started") {
       const providerThreadId = normalizeProviderThreadId(
         this.readString(this.readObject(notification.params)?.thread, "id"),
       );
       if (providerThreadId) {
-        this.updateSession(context, { resumeCursor: { threadId: providerThreadId } });
+        this.updateLegacyResumeCursor(context, { threadId: providerThreadId });
       }
       return;
     }
 
+    if (notification.method === "codex/event/task_started" && legacyTurnId) {
+      this.resolvePendingLegacyTurnStart(context, legacyTurnId);
+      this.updateSession(context, {
+        status: "running",
+        activeTurnId: legacyTurnId,
+      });
+      this.emitEvent({
+        id: EventId.makeUnsafe(randomUUID()),
+        kind: "notification",
+        provider: "codex",
+        threadId: context.session.threadId,
+        createdAt: new Date().toISOString(),
+        method: "turn/started",
+        turnId: legacyTurnId,
+        payload: {
+          turn: {
+            id: legacyTurnId,
+          },
+        },
+      });
+      return;
+    }
+
+    if (notification.method === "codex/event/task_complete" && legacyTurnId) {
+      this.resolvePendingLegacyTurnStart(context, legacyTurnId);
+      this.updateSession(context, {
+        status: "ready",
+        activeTurnId: undefined,
+      });
+      this.emitEvent({
+        id: EventId.makeUnsafe(randomUUID()),
+        kind: "notification",
+        provider: "codex",
+        threadId: context.session.threadId,
+        createdAt: new Date().toISOString(),
+        method: "turn/completed",
+        turnId: legacyTurnId,
+        payload: {
+          turn: {
+            id: legacyTurnId,
+            status: "completed",
+          },
+        },
+      });
+      return;
+    }
+
     if (notification.method === "turn/started") {
-      const turnId = toTurnId(this.readString(this.readObject(notification.params)?.turn, "id"));
+      const turnId = toTurnId(
+        this.readString(this.readObject(notification.params)?.turn, "id"),
+      );
+      this.resolvePendingLegacyTurnStart(context, turnId);
       this.updateSession(context, {
         status: "running",
         activeTurnId: turnId,
@@ -1148,8 +1820,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
     if (notification.method === "turn/completed") {
       const turn = this.readObject(notification.params, "turn");
+      const turnId = toTurnId(this.readString(turn, "id"));
+      this.resolvePendingLegacyTurnStart(context, turnId);
       const status = this.readString(turn, "status");
-      const errorMessage = this.readString(this.readObject(turn, "error"), "message");
+      const errorMessage = this.readString(
+        this.readObject(turn, "error"),
+        "message",
+      );
       this.updateSession(context, {
         status: status === "failed" ? "error" : "ready",
         activeTurnId: undefined,
@@ -1159,7 +1836,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     if (notification.method === "error") {
-      const message = this.readString(this.readObject(notification.params)?.error, "message");
+      const message = this.readString(
+        this.readObject(notification.params)?.error,
+        "message",
+      );
       const willRetry = this.readBoolean(notification.params, "willRetry");
 
       this.updateSession(context, {
@@ -1169,7 +1849,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  private handleServerRequest(context: CodexSessionContext, request: JsonRpcRequest): void {
+  private handleServerRequest(
+    context: CodexSessionContext,
+    request: JsonRpcRequest,
+  ): void {
     const route = this.readRouteFields(request.params);
     const requestKind = this.requestKindForMethod(request.method);
     let requestId: ApprovalRequestId | undefined;
@@ -1234,7 +1917,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     });
   }
 
-  private handleResponse(context: CodexSessionContext, response: JsonRpcResponse): void {
+  private handleResponse(
+    context: CodexSessionContext,
+    response: JsonRpcResponse,
+  ): void {
     const key = String(response.id);
     const pending = context.pending.get(key);
     if (!pending) {
@@ -1245,7 +1931,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context.pending.delete(key);
 
     if (response.error?.message) {
-      pending.reject(new Error(`${pending.method} failed: ${String(response.error.message)}`));
+      pending.reject(
+        new Error(
+          `${pending.method} failed: ${String(response.error.message)}`,
+        ),
+      );
       return;
     }
 
@@ -1292,7 +1982,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context.child.stdin.write(`${encoded}\n`);
   }
 
-  private emitLifecycleEvent(context: CodexSessionContext, method: string, message: string): void {
+  private emitLifecycleEvent(
+    context: CodexSessionContext,
+    method: string,
+    message: string,
+  ): void {
     this.emitEvent({
       id: EventId.makeUnsafe(randomUUID()),
       kind: "session",
@@ -1304,7 +1998,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     });
   }
 
-  private emitErrorEvent(context: CodexSessionContext, method: string, message: string): void {
+  private emitErrorEvent(
+    context: CodexSessionContext,
+    method: string,
+    message: string,
+  ): void {
     this.emitEvent({
       id: EventId.makeUnsafe(randomUUID()),
       kind: "error",
@@ -1320,7 +2018,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     this.emit("event", event);
   }
 
-  private updateSession(context: CodexSessionContext, updates: Partial<ProviderSession>): void {
+  private updateSession(
+    context: CodexSessionContext,
+    updates: Partial<ProviderSession>,
+  ): void {
     context.session = {
       ...context.session,
       ...updates,
@@ -1328,8 +2029,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     };
   }
 
-  private requestKindForMethod(method: string): ProviderRequestKind | undefined {
-    if (method === "item/commandExecution/requestApproval") {
+  private requestKindForMethod(
+    method: string,
+  ): ProviderRequestKind | undefined {
+    if (
+      method === "item/commandExecution/requestApproval" ||
+      method === "execCommandApproval"
+    ) {
       return "command";
     }
 
@@ -1337,26 +2043,36 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       return "file-read";
     }
 
-    if (method === "item/fileChange/requestApproval") {
+    if (
+      method === "item/fileChange/requestApproval" ||
+      method === "applyPatchApproval"
+    ) {
       return "file-change";
     }
 
     return undefined;
   }
 
-  private parseThreadSnapshot(method: string, response: unknown): CodexThreadSnapshot {
+  private parseThreadSnapshot(
+    method: string,
+    response: unknown,
+  ): CodexThreadSnapshot {
     const responseRecord = this.readObject(response);
     const thread = this.readObject(responseRecord, "thread");
     const threadIdRaw =
-      this.readString(thread, "id") ?? this.readString(responseRecord, "threadId");
+      this.readString(thread, "id") ??
+      this.readString(responseRecord, "threadId");
     if (!threadIdRaw) {
       throw new Error(`${method} response did not include a thread id.`);
     }
     const turnsRaw =
-      this.readArray(thread, "turns") ?? this.readArray(responseRecord, "turns") ?? [];
+      this.readArray(thread, "turns") ??
+      this.readArray(responseRecord, "turns") ??
+      [];
     const turns = turnsRaw.map((turnValue, index) => {
       const turn = this.readObject(turnValue);
-      const turnIdRaw = this.readString(turn, "id") ?? `${threadIdRaw}:turn:${index + 1}`;
+      const turnIdRaw =
+        this.readString(turn, "id") ?? `${threadIdRaw}:turn:${index + 1}`;
       const turnId = TurnId.makeUnsafe(turnIdRaw);
       const items = this.readArray(turn, "items") ?? [];
       return {
@@ -1398,7 +2114,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     const candidate = value as Record<string, unknown>;
-    const hasId = typeof candidate.id === "string" || typeof candidate.id === "number";
+    const hasId =
+      typeof candidate.id === "string" || typeof candidate.id === "number";
     const hasMethod = typeof candidate.method === "string";
     return hasId && !hasMethod;
   }
@@ -1413,10 +2130,12 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     } = {};
 
     const turnId = toTurnId(
-      this.readString(params, "turnId") ?? this.readString(this.readObject(params, "turn"), "id"),
+      this.readString(params, "turnId") ??
+        this.readString(this.readObject(params, "turn"), "id"),
     );
     const itemId = toProviderItemId(
-      this.readString(params, "itemId") ?? this.readString(this.readObject(params, "item"), "id"),
+      this.readString(params, "itemId") ??
+        this.readString(this.readObject(params, "item"), "id"),
     );
 
     if (turnId) {
@@ -1430,7 +2149,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return route;
   }
 
-  private readObject(value: unknown, key?: string): Record<string, unknown> | undefined {
+  private readObject(
+    value: unknown,
+    key?: string,
+  ): Record<string, unknown> | undefined {
     const target =
       key === undefined
         ? value
@@ -1482,7 +2204,9 @@ function brandIfNonEmpty<T extends string>(
   return normalized?.length ? maker(normalized) : undefined;
 }
 
-function normalizeProviderThreadId(value: string | undefined): string | undefined {
+function normalizeProviderThreadId(
+  value: string | undefined,
+): string | undefined {
   return brandIfNonEmpty(value, (normalized) => normalized);
 }
 
@@ -1500,15 +2224,45 @@ function readCodexProviderOptions(input: CodexAppServerStartSessionInput): {
   };
 }
 
+export function resolveCodexAppServerBinaryPath(input: {
+  readonly binaryPath?: string;
+}): string {
+  return input.binaryPath?.trim() || DEFAULT_CODEX_APP_SERVER_BINARY;
+}
+
 function readResumeCursorThreadId(resumeCursor: unknown): string | undefined {
-  if (!resumeCursor || typeof resumeCursor !== "object" || Array.isArray(resumeCursor)) {
+  if (
+    !resumeCursor ||
+    typeof resumeCursor !== "object" ||
+    Array.isArray(resumeCursor)
+  ) {
     return undefined;
   }
   const rawThreadId = (resumeCursor as Record<string, unknown>).threadId;
-  return typeof rawThreadId === "string" ? normalizeProviderThreadId(rawThreadId) : undefined;
+  return typeof rawThreadId === "string"
+    ? normalizeProviderThreadId(rawThreadId)
+    : undefined;
 }
 
-function readResumeThreadId(input: CodexAppServerStartSessionInput): string | undefined {
+function readResumeCursorRolloutPath(
+  resumeCursor: unknown,
+): string | undefined {
+  if (
+    !resumeCursor ||
+    typeof resumeCursor !== "object" ||
+    Array.isArray(resumeCursor)
+  ) {
+    return undefined;
+  }
+  const rawRolloutPath = (resumeCursor as Record<string, unknown>).rolloutPath;
+  return typeof rawRolloutPath === "string" && rawRolloutPath.trim().length > 0
+    ? rawRolloutPath
+    : undefined;
+}
+
+function readResumeThreadId(
+  input: CodexAppServerStartSessionInput,
+): string | undefined {
   return readResumeCursorThreadId(input.resumeCursor);
 }
 
@@ -1516,6 +2270,8 @@ function toTurnId(value: string | undefined): TurnId | undefined {
   return brandIfNonEmpty(value, TurnId.makeUnsafe);
 }
 
-function toProviderItemId(value: string | undefined): ProviderItemId | undefined {
+function toProviderItemId(
+  value: string | undefined,
+): ProviderItemId | undefined {
   return brandIfNonEmpty(value, ProviderItemId.makeUnsafe);
 }

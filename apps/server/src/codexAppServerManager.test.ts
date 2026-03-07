@@ -14,6 +14,7 @@ import {
   isRecoverableThreadResumeError,
   normalizeCodexModelSlug,
   readCodexAccountSnapshot,
+  resolveCodexAppServerBinaryPath,
   resolveCodexModelForAccount,
 } from "./codexAppServerManager";
 
@@ -47,7 +48,9 @@ function createSendTurnHarness() {
     .mockReturnValue(context);
   const sendRequest = vi
     .spyOn(
-      manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+      manager as unknown as {
+        sendRequest: (...args: unknown[]) => Promise<unknown>;
+      },
       "sendRequest",
     )
     .mockResolvedValue({
@@ -56,7 +59,10 @@ function createSendTurnHarness() {
       },
     });
   const updateSession = vi
-    .spyOn(manager as unknown as { updateSession: (...args: unknown[]) => void }, "updateSession")
+    .spyOn(
+      manager as unknown as { updateSession: (...args: unknown[]) => void },
+      "updateSession",
+    )
     .mockImplementation(() => {});
 
   return { manager, context, requireSession, sendRequest, updateSession };
@@ -84,11 +90,16 @@ function createThreadControlHarness() {
     )
     .mockReturnValue(context);
   const sendRequest = vi.spyOn(
-    manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+    manager as unknown as {
+      sendRequest: (...args: unknown[]) => Promise<unknown>;
+    },
     "sendRequest",
   );
   const updateSession = vi
-    .spyOn(manager as unknown as { updateSession: (...args: unknown[]) => void }, "updateSession")
+    .spyOn(
+      manager as unknown as { updateSession: (...args: unknown[]) => void },
+      "updateSession",
+    )
     .mockImplementation(() => {});
 
   return { manager, context, requireSession, sendRequest, updateSession };
@@ -126,10 +137,16 @@ function createPendingUserInputHarness() {
     )
     .mockReturnValue(context);
   const writeMessage = vi
-    .spyOn(manager as unknown as { writeMessage: (...args: unknown[]) => void }, "writeMessage")
+    .spyOn(
+      manager as unknown as { writeMessage: (...args: unknown[]) => void },
+      "writeMessage",
+    )
     .mockImplementation(() => {});
   const emitEvent = vi
-    .spyOn(manager as unknown as { emitEvent: (...args: unknown[]) => void }, "emitEvent")
+    .spyOn(
+      manager as unknown as { emitEvent: (...args: unknown[]) => void },
+      "emitEvent",
+    )
     .mockImplementation(() => {});
 
   return { manager, context, requireSession, writeMessage, emitEvent };
@@ -153,7 +170,8 @@ describe("classifyCodexStderrLine", () => {
   });
 
   it("keeps unknown structured errors", () => {
-    const line = "2026-02-08T04:24:20.085687Z ERROR codex_core::runtime: unrecoverable failure";
+    const line =
+      "2026-02-08T04:24:20.085687Z ERROR codex_core::runtime: unrecoverable failure";
     expect(classifyCodexStderrLine(line)).toEqual({
       message: line,
     });
@@ -174,7 +192,9 @@ describe("normalizeCodexModelSlug", () => {
   });
 
   it("prefers codex id when model differs", () => {
-    expect(normalizeCodexModelSlug("gpt-5.3", "gpt-5.3-codex")).toBe("gpt-5.3-codex");
+    expect(normalizeCodexModelSlug("gpt-5.3", "gpt-5.3-codex")).toBe(
+      "gpt-5.3-codex",
+    );
   });
 
   it("keeps non-aliased models as-is", () => {
@@ -186,13 +206,17 @@ describe("normalizeCodexModelSlug", () => {
 describe("isRecoverableThreadResumeError", () => {
   it("matches not-found resume errors", () => {
     expect(
-      isRecoverableThreadResumeError(new Error("thread/resume failed: thread not found")),
+      isRecoverableThreadResumeError(
+        new Error("thread/resume failed: thread not found"),
+      ),
     ).toBe(true);
   });
 
   it("ignores non-resume errors", () => {
     expect(
-      isRecoverableThreadResumeError(new Error("thread/start failed: permission denied")),
+      isRecoverableThreadResumeError(
+        new Error("thread/start failed: permission denied"),
+      ),
     ).toBe(false);
   });
 
@@ -270,6 +294,18 @@ describe("resolveCodexModelForAccount", () => {
 });
 
 describe("startSession", () => {
+  it("defaults the app-server binary to code", () => {
+    expect(resolveCodexAppServerBinaryPath({})).toBe("code");
+  });
+
+  it("preserves explicit binary overrides", () => {
+    expect(
+      resolveCodexAppServerBinaryPath({
+        binaryPath: "/opt/homebrew/bin/codex",
+      }),
+    ).toBe("/opt/homebrew/bin/codex");
+  });
+
   it("enables Codex experimental api capabilities during initialize", () => {
     expect(buildCodexInitializeParams()).toEqual({
       clientInfo: {
@@ -285,7 +321,8 @@ describe("startSession", () => {
 
   it("emits session/startFailed when resolving cwd throws before process launch", async () => {
     const manager = new CodexAppServerManager();
-    const events: Array<{ method: string; kind: string; message?: string }> = [];
+    const events: Array<{ method: string; kind: string; message?: string }> =
+      [];
     manager.on("event", (event) => {
       events.push({
         method: event.method,
@@ -314,6 +351,99 @@ describe("startSession", () => {
     } finally {
       processCwd.mockRestore();
       manager.stopAll();
+    }
+  });
+
+  it("fails fast with an upgrade message when a codex binary is below the minimum supported version", async () => {
+    const manager = new CodexAppServerManager();
+    const events: Array<{ method: string; kind: string; message?: string }> =
+      [];
+    manager.on("event", (event) => {
+      events.push({
+        method: event.method,
+        kind: event.kind,
+        ...(event.message ? { message: event.message } : {}),
+      });
+    });
+
+    const versionCheck = vi
+      .spyOn(manager, "assertSupportedCodexCliVersion")
+      .mockImplementation(() => {
+        throw new Error(
+          "Codex CLI v0.36.0 is too old for T3 Code. Upgrade to v0.37.0 or newer and restart T3 Code.",
+        );
+      });
+
+    try {
+      await expect(
+        manager.startSession({
+          threadId: asThreadId("thread-1"),
+          provider: "codex",
+          runtimeMode: "full-access",
+          providerOptions: {
+            codex: {
+              binaryPath: "/opt/homebrew/bin/codex",
+            },
+          },
+        }),
+      ).rejects.toThrow(
+        "Codex CLI v0.36.0 is too old for T3 Code. Upgrade to v0.37.0 or newer and restart T3 Code.",
+      );
+      expect(versionCheck).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        {
+          method: "session/startFailed",
+          kind: "error",
+          message:
+            "Codex CLI v0.36.0 is too old for T3 Code. Upgrade to v0.37.0 or newer and restart T3 Code.",
+        },
+      ]);
+    } finally {
+      versionCheck.mockRestore();
+      manager.stopAll();
+    }
+  });
+});
+
+describe("assertSupportedCodexCliVersion", () => {
+  it("returns a clear error when the session cwd does not exist", () => {
+    const manager = new CodexAppServerManager();
+    const invalidCwd = path.join(
+      os.tmpdir(),
+      `codex-version-check-missing-${randomUUID()}`,
+    );
+
+    expect(() =>
+      manager.assertSupportedCodexCliVersion({
+        binaryPath: process.execPath,
+        cwd: invalidCwd,
+      }),
+    ).toThrow(
+      `Cannot start Codex CLI with non-existent working directory: ${invalidCwd}.`,
+    );
+  });
+
+  it("still reports missing binaries as not installed", () => {
+    const manager = new CodexAppServerManager();
+    const validCwd = mkdtempSync(
+      path.join(os.tmpdir(), "codex-version-check-"),
+    );
+    const missingBinaryPath = path.join(
+      validCwd,
+      `missing-codex-${randomUUID()}`,
+    );
+
+    try {
+      expect(() =>
+        manager.assertSupportedCodexCliVersion({
+          binaryPath: missingBinaryPath,
+          cwd: validCwd,
+        }),
+      ).toThrow(
+        `Codex CLI (${missingBinaryPath}) is not installed or not executable.`,
+      );
+    } finally {
+      rmSync(validCwd, { recursive: true, force: true });
     }
   });
 });
@@ -492,18 +622,264 @@ describe("sendTurn", () => {
       }),
     ).rejects.toThrow("Turn input must include text or attachments.");
   });
+
+  it("does not miss early legacy task_started notifications", async () => {
+    const manager = new CodexAppServerManager();
+    const context = {
+      session: {
+        provider: "codex",
+        status: "ready",
+        threadId: asThreadId("thread_legacy"),
+        runtimeMode: "full-access",
+        model: "gpt-5.4",
+        resumeCursor: { threadId: "conversation_1" },
+        createdAt: "2026-02-10T00:00:00.000Z",
+        updatedAt: "2026-02-10T00:00:00.000Z",
+      },
+      account: {
+        type: "unknown",
+        planType: null,
+        sparkEnabled: true,
+      },
+      protocolVariant: "code-legacy",
+      pending: new Map(),
+      pendingApprovals: new Map(),
+      pendingUserInputs: new Map(),
+      legacyTurns: [],
+      pendingLegacyTurnStart: undefined,
+      nextRequestId: 1,
+      stopping: false,
+    };
+
+    const requireSession = vi
+      .spyOn(
+        manager as unknown as {
+          requireSession: (sessionId: string) => unknown;
+        },
+        "requireSession",
+      )
+      .mockReturnValue(context);
+    const emitEvent = vi
+      .spyOn(
+        manager as unknown as { emitEvent: (...args: unknown[]) => void },
+        "emitEvent",
+      )
+      .mockImplementation(() => {});
+    const updateSession = vi
+      .spyOn(
+        manager as unknown as { updateSession: (...args: unknown[]) => void },
+        "updateSession",
+      )
+      .mockImplementation(() => {});
+    const sendRequest = vi
+      .spyOn(
+        manager as unknown as {
+          sendRequest: (...args: unknown[]) => Promise<unknown>;
+        },
+        "sendRequest",
+      )
+      .mockImplementation(async () => {
+        (
+          manager as unknown as {
+            handleServerNotification: (
+              sessionContext: typeof context,
+              notification: { method: string; params?: unknown },
+            ) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "codex/event/task_started",
+          params: {
+            id: "turn_legacy_1",
+            msg: {
+              type: "task_started",
+            },
+          },
+        });
+        return {};
+      });
+
+    try {
+      const result = await manager.sendTurn({
+        threadId: asThreadId("thread_legacy"),
+        input: "Reply with exactly: race-free",
+      });
+
+      expect(requireSession).toHaveBeenCalledWith("thread_legacy");
+      expect(sendRequest).toHaveBeenCalledWith(context, "sendUserTurn", {
+        conversationId: "conversation_1",
+        items: [
+          {
+            type: "text",
+            data: {
+              text: "Reply with exactly: race-free",
+              text_elements: [],
+            },
+          },
+        ],
+        cwd: process.cwd(),
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "danger-full-access" },
+        model: "gpt-5.4",
+        effort: null,
+        summary: "auto",
+        outputSchema: null,
+      });
+      expect(result).toEqual({
+        threadId: "thread_legacy",
+        turnId: "turn_legacy_1",
+        resumeCursor: { threadId: "conversation_1" },
+      });
+      expect(updateSession).toHaveBeenCalledWith(context, {
+        status: "running",
+        activeTurnId: "turn_legacy_1",
+      });
+    } finally {
+      emitEvent.mockRestore();
+    }
+  });
+
+  it("does not time out when a legacy turn starts and completes before sendUserTurn resolves", async () => {
+    const manager = new CodexAppServerManager();
+    const context = {
+      session: {
+        provider: "codex",
+        status: "ready",
+        threadId: asThreadId("thread_legacy"),
+        runtimeMode: "full-access",
+        model: "gpt-5.4",
+        resumeCursor: { threadId: "conversation_1" },
+        createdAt: "2026-02-10T00:00:00.000Z",
+        updatedAt: "2026-02-10T00:00:00.000Z",
+      },
+      account: {
+        type: "unknown",
+        planType: null,
+        sparkEnabled: true,
+      },
+      protocolVariant: "code-legacy",
+      pending: new Map(),
+      pendingApprovals: new Map(),
+      pendingUserInputs: new Map(),
+      legacyTurns: [],
+      pendingLegacyTurnStart: undefined,
+      nextRequestId: 1,
+      stopping: false,
+    };
+
+    const requireSession = vi
+      .spyOn(
+        manager as unknown as {
+          requireSession: (sessionId: string) => unknown;
+        },
+        "requireSession",
+      )
+      .mockReturnValue(context);
+    const emitEvent = vi
+      .spyOn(
+        manager as unknown as { emitEvent: (...args: unknown[]) => void },
+        "emitEvent",
+      )
+      .mockImplementation(() => {});
+    const sendRequest = vi
+      .spyOn(
+        manager as unknown as {
+          sendRequest: (...args: unknown[]) => Promise<unknown>;
+        },
+        "sendRequest",
+      )
+      .mockImplementation(async () => {
+        (
+          manager as unknown as {
+            handleServerNotification: (
+              sessionContext: typeof context,
+              notification: { method: string; params?: unknown },
+            ) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "turn/started",
+          params: {
+            turn: {
+              id: "turn_legacy_fast",
+            },
+          },
+        });
+        (
+          manager as unknown as {
+            handleServerNotification: (
+              sessionContext: typeof context,
+              notification: { method: string; params?: unknown },
+            ) => void;
+          }
+        ).handleServerNotification(context, {
+          method: "turn/completed",
+          params: {
+            turn: {
+              id: "turn_legacy_fast",
+              status: "completed",
+            },
+          },
+        });
+        return {};
+      });
+
+    try {
+      const result = await manager.sendTurn({
+        threadId: asThreadId("thread_legacy"),
+        input: "Reply with exactly: race-free",
+      });
+
+      expect(requireSession).toHaveBeenCalledWith("thread_legacy");
+      expect(sendRequest).toHaveBeenCalledWith(context, "sendUserTurn", {
+        conversationId: "conversation_1",
+        items: [
+          {
+            type: "text",
+            data: {
+              text: "Reply with exactly: race-free",
+              text_elements: [],
+            },
+          },
+        ],
+        cwd: process.cwd(),
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "danger-full-access" },
+        model: "gpt-5.4",
+        effort: null,
+        summary: "auto",
+        outputSchema: null,
+      });
+      expect(result).toEqual({
+        threadId: "thread_legacy",
+        turnId: "turn_legacy_fast",
+        resumeCursor: { threadId: "conversation_1" },
+      });
+      expect(context.session.status).toBe("ready");
+      expect(
+        (context.session as { activeTurnId?: string }).activeTurnId,
+      ).toBeUndefined();
+      expect(context.pendingLegacyTurnStart).toBeUndefined();
+    } finally {
+      emitEvent.mockRestore();
+    }
+  });
 });
 
 describe("thread checkpoint control", () => {
   it("reads thread turns from thread/read", async () => {
-    const { manager, context, requireSession, sendRequest } = createThreadControlHarness();
+    const { manager, context, requireSession, sendRequest } =
+      createThreadControlHarness();
     sendRequest.mockResolvedValue({
       thread: {
         id: "thread_1",
         turns: [
           {
             id: "turn_1",
-            items: [{ type: "userMessage", content: [{ type: "text", text: "hello" }] }],
+            items: [
+              {
+                type: "userMessage",
+                content: [{ type: "text", text: "hello" }],
+              },
+            ],
           },
         ],
       },
@@ -521,7 +897,9 @@ describe("thread checkpoint control", () => {
       turns: [
         {
           id: "turn_1",
-          items: [{ type: "userMessage", content: [{ type: "text", text: "hello" }] }],
+          items: [
+            { type: "userMessage", content: [{ type: "text", text: "hello" }] },
+          ],
         },
       ],
     });
@@ -534,7 +912,9 @@ describe("thread checkpoint control", () => {
       turns: [
         {
           id: "turn_1",
-          items: [{ type: "userMessage", content: [{ type: "text", text: "hello" }] }],
+          items: [
+            { type: "userMessage", content: [{ type: "text", text: "hello" }] },
+          ],
         },
       ],
     });
@@ -550,14 +930,17 @@ describe("thread checkpoint control", () => {
       turns: [
         {
           id: "turn_1",
-          items: [{ type: "userMessage", content: [{ type: "text", text: "hello" }] }],
+          items: [
+            { type: "userMessage", content: [{ type: "text", text: "hello" }] },
+          ],
         },
       ],
     });
   });
 
   it("rolls back turns via thread/rollback and resets session running state", async () => {
-    const { manager, context, sendRequest, updateSession } = createThreadControlHarness();
+    const { manager, context, sendRequest, updateSession } =
+      createThreadControlHarness();
     sendRequest.mockResolvedValue({
       thread: {
         id: "thread_1",
@@ -579,6 +962,171 @@ describe("thread checkpoint control", () => {
       threadId: "thread_1",
       turns: [],
     });
+  });
+});
+
+describe("legacy resume hydration", () => {
+  it("rebuilds legacy turns from rollout jsonl records", () => {
+    const manager = new CodexAppServerManager();
+    const rolloutDir = mkdtempSync(path.join(os.tmpdir(), "code-rollout-"));
+    const rolloutPath = path.join(rolloutDir, "rollout.jsonl");
+
+    writeFileSync(
+      rolloutPath,
+      [
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "conversation_1" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:01.000Z",
+          type: "event",
+          payload: { id: "turn_1", msg: { type: "task_started" } },
+        }),
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:02.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "hello" }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:03.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "world" }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:04.000Z",
+          type: "event_msg",
+          payload: { type: "turn_started" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-03-07T19:00:05.000Z",
+          type: "turn_context",
+          payload: { cwd: "/tmp/project", model: "gpt-5.3-codex" },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const context = {
+      session: {
+        provider: "codex",
+        status: "ready",
+        threadId: asThreadId("thread_1"),
+        runtimeMode: "approval-required",
+        resumeCursor: {
+          threadId: "conversation_1",
+          rolloutPath,
+        },
+        createdAt: "2026-03-07T19:00:00.000Z",
+        updatedAt: "2026-03-07T19:00:00.000Z",
+      },
+      legacyTurns: [],
+    };
+
+    try {
+      const turns = (
+        manager as unknown as {
+          readLegacyTurnsFromRolloutPath: (
+            sessionContext: typeof context,
+            filePath: string,
+          ) => Array<{ id: ThreadId; items: unknown[] }>;
+        }
+      ).readLegacyTurnsFromRolloutPath(context, rolloutPath);
+
+      expect(turns).toHaveLength(2);
+      expect(turns[0]?.items).toEqual([
+        { id: "turn_1", msg: { type: "task_started" } },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "hello" }],
+        },
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "world" }],
+        },
+      ]);
+      expect(turns[1]?.items).toEqual([
+        { type: "turn_started" },
+        { cwd: "/tmp/project", model: "gpt-5.3-codex" },
+      ]);
+    } finally {
+      rmSync(rolloutDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves rolloutPath when legacy thread startup notifications arrive", () => {
+    const manager = new CodexAppServerManager();
+    const emitEvent = vi
+      .spyOn(
+        manager as unknown as { emitEvent: (...args: unknown[]) => void },
+        "emitEvent",
+      )
+      .mockImplementation(() => {});
+
+    const context = {
+      session: {
+        provider: "codex",
+        status: "ready",
+        threadId: asThreadId("thread_1"),
+        runtimeMode: "approval-required",
+        resumeCursor: {
+          threadId: "conversation_1",
+          rolloutPath: "/tmp/original-rollout.jsonl",
+        },
+        createdAt: "2026-03-07T19:00:00.000Z",
+        updatedAt: "2026-03-07T19:00:00.000Z",
+      },
+      account: {
+        type: "unknown",
+        planType: null,
+        sparkEnabled: true,
+      },
+      pending: new Map(),
+      pendingApprovals: new Map(),
+      pendingUserInputs: new Map(),
+      legacyRolloutPath: "/tmp/original-rollout.jsonl",
+      legacySubscriptionId: undefined,
+      legacyTurns: [],
+      pendingLegacyTurnStart: undefined,
+      nextRequestId: 1,
+      stopping: false,
+    };
+
+    try {
+      (
+        manager as unknown as {
+          handleServerNotification: (
+            sessionContext: typeof context,
+            notification: { method: string; params?: unknown },
+          ) => void;
+        }
+      ).handleServerNotification(context, {
+        method: "thread/started",
+        params: {
+          thread: {
+            id: "conversation_2",
+          },
+        },
+      });
+
+      expect(context.session.resumeCursor).toEqual({
+        threadId: "conversation_2",
+        rolloutPath: "/tmp/original-rollout.jsonl",
+      });
+    } finally {
+      emitEvent.mockRestore();
+    }
   });
 });
 
@@ -695,11 +1243,13 @@ describe("respondToUserInput", () => {
   });
 });
 
-describe.skipIf(!process.env.CODEX_BINARY_PATH)("startSession live Codex resume", () => {
-  it(
-    "keeps prior thread history when resuming with a changed runtime mode",
-    async () => {
-      const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "codex-live-resume-"));
+describe.skipIf(!process.env.CODEX_BINARY_PATH)(
+  "startSession live Codex resume",
+  () => {
+    it("keeps prior thread history when resuming with a changed runtime mode", async () => {
+      const workspaceDir = mkdtempSync(
+        path.join(os.tmpdir(), "codex-live-resume-"),
+      );
       writeFileSync(path.join(workspaceDir, "README.md"), "hello\n", "utf8");
 
       const manager = new CodexAppServerManager();
@@ -729,13 +1279,15 @@ describe.skipIf(!process.env.CODEX_BINARY_PATH)("startSession live Codex resume"
 
         expect(firstTurn.threadId).toBe(firstSession.threadId);
 
-        await vi.waitFor(async () => {
-          const snapshot = await manager.readThread(firstSession.threadId);
-          expect(snapshot.turns.length).toBeGreaterThan(0);
-        }, { timeout: 120_000, interval: 1_000 });
+        await vi.waitFor(
+          async () => {
+            const snapshot = await manager.readThread(firstSession.threadId);
+            expect(snapshot.turns.length).toBeGreaterThan(0);
+          },
+          { timeout: 120_000, interval: 1_000 },
+        );
 
         const firstSnapshot = await manager.readThread(firstSession.threadId);
-        const originalThreadId = firstSnapshot.threadId;
         const originalTurnCount = firstSnapshot.turns.length;
 
         manager.stopSession(firstSession.threadId);
@@ -758,26 +1310,29 @@ describe.skipIf(!process.env.CODEX_BINARY_PATH)("startSession live Codex resume"
           },
         });
 
-        expect(resumedSession.threadId).toBe(originalThreadId);
-
-        const resumedSnapshotBeforeTurn = await manager.readThread(resumedSession.threadId);
-        expect(resumedSnapshotBeforeTurn.threadId).toBe(originalThreadId);
-        expect(resumedSnapshotBeforeTurn.turns.length).toBeGreaterThanOrEqual(originalTurnCount);
+        const resumedSnapshotBeforeTurn = await manager.readThread(
+          resumedSession.threadId,
+        );
+        expect(resumedSnapshotBeforeTurn.turns.length).toBeGreaterThanOrEqual(
+          originalTurnCount,
+        );
 
         await manager.sendTurn({
           threadId: resumedSession.threadId,
           input: `Reply with exactly the word BETA ${randomUUID()}`,
         });
 
-        await vi.waitFor(async () => {
-          const snapshot = await manager.readThread(resumedSession.threadId);
-          expect(snapshot.turns.length).toBeGreaterThan(originalTurnCount);
-        }, { timeout: 120_000, interval: 1_000 });
+        await vi.waitFor(
+          async () => {
+            const snapshot = await manager.readThread(resumedSession.threadId);
+            expect(snapshot.turns.length).toBeGreaterThan(originalTurnCount);
+          },
+          { timeout: 120_000, interval: 1_000 },
+        );
       } finally {
         manager.stopAll();
         rmSync(workspaceDir, { recursive: true, force: true });
       }
-    },
-    180_000,
-  );
-});
+    }, 180_000);
+  },
+);

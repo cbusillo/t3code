@@ -7,7 +7,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, FileSystem, Layer, Option, Path, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
-import { toPersistenceSqlError, type ProjectionRepositoryError } from "../../persistence/Errors.ts";
+import {
+  toPersistenceSqlError,
+  type ProjectionRepositoryError,
+} from "../../persistence/Errors.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ProjectionPendingApprovalRepository } from "../../persistence/Services/ProjectionPendingApprovals.ts";
 import { ProjectionProjectRepository } from "../../persistence/Services/ProjectionProjects.ts";
@@ -78,9 +81,8 @@ interface AttachmentSideEffects {
 }
 
 const materializeAttachmentsForProjection = Effect.fn(
-  (input: {
-    readonly attachments: ReadonlyArray<ChatAttachment>;
-  }) => Effect.succeed(input.attachments.length === 0 ? [] : input.attachments),
+  (input: { readonly attachments: ReadonlyArray<ChatAttachment> }) =>
+    Effect.succeed(input.attachments.length === 0 ? [] : input.attachments),
 );
 
 function extractActivityRequestId(payload: unknown): ApprovalRequestId | null {
@@ -88,7 +90,9 @@ function extractActivityRequestId(payload: unknown): ApprovalRequestId | null {
     return null;
   }
   const requestId = (payload as Record<string, unknown>).requestId;
-  return typeof requestId === "string" ? ApprovalRequestId.makeUnsafe(requestId) : null;
+  return typeof requestId === "string"
+    ? ApprovalRequestId.makeUnsafe(requestId)
+    : null;
 }
 
 function retainProjectionMessagesAfterRevert(
@@ -127,7 +131,8 @@ function retainProjectionMessagesAfterRevert(
   }
 
   const retainedUserCount = messages.filter(
-    (message) => message.role === "user" && retainedMessageIds.has(message.messageId),
+    (message) =>
+      message.role === "user" && retainedMessageIds.has(message.messageId),
   ).length;
   const missingUserCount = Math.max(0, turnCount - retainedUserCount);
   if (missingUserCount > 0) {
@@ -150,7 +155,8 @@ function retainProjectionMessagesAfterRevert(
   }
 
   const retainedAssistantCount = messages.filter(
-    (message) => message.role === "assistant" && retainedMessageIds.has(message.messageId),
+    (message) =>
+      message.role === "assistant" && retainedMessageIds.has(message.messageId),
   ).length;
   const missingAssistantCount = Math.max(0, turnCount - retainedAssistantCount);
   if (missingAssistantCount > 0) {
@@ -172,7 +178,9 @@ function retainProjectionMessagesAfterRevert(
     }
   }
 
-  return messages.filter((message) => retainedMessageIds.has(message.messageId));
+  return messages.filter((message) =>
+    retainedMessageIds.has(message.messageId),
+  );
 }
 
 function retainProjectionActivitiesAfterRevert(
@@ -191,7 +199,8 @@ function retainProjectionActivitiesAfterRevert(
       .flatMap((turn) => (turn.turnId === null ? [] : [turn.turnId])),
   );
   return activities.filter(
-    (activity) => activity.turnId === null || retainedTurnIds.has(activity.turnId),
+    (activity) =>
+      activity.turnId === null || retainedTurnIds.has(activity.turnId),
   );
 }
 
@@ -211,7 +220,8 @@ function retainProjectionProposedPlansAfterRevert(
       .flatMap((turn) => (turn.turnId === null ? [] : [turn.turnId])),
   );
   return proposedPlans.filter(
-    (proposedPlan) => proposedPlan.turnId === null || retainedTurnIds.has(proposedPlan.turnId),
+    (proposedPlan) =>
+      proposedPlan.turnId === null || retainedTurnIds.has(proposedPlan.turnId),
   );
 }
 
@@ -229,8 +239,13 @@ function collectThreadAttachmentRelativePaths(
       if (attachment.type !== "image") {
         continue;
       }
-      const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachment.id);
-      if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
+      const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(
+        attachment.id,
+      );
+      if (
+        !attachmentThreadSegment ||
+        attachmentThreadSegment !== threadSegment
+      ) {
         continue;
       }
       relativePaths.add(attachmentRelativePath(attachment));
@@ -239,7 +254,9 @@ function collectThreadAttachmentRelativePaths(
   return relativePaths;
 }
 
-const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSideEffects) {
+const runAttachmentSideEffects = Effect.fn(function* (
+  sideEffects: AttachmentSideEffects,
+) {
   const serverConfig = yield* Effect.service(ServerConfig);
   const fileSystem = yield* Effect.service(FileSystem.FileSystem);
   const path = yield* Effect.service(Path.Path);
@@ -252,9 +269,12 @@ const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSid
       Effect.gen(function* () {
         const threadSegment = toSafeThreadAttachmentSegment(threadId);
         if (!threadSegment) {
-          yield* Effect.logWarning("skipping attachment cleanup for unsafe thread id", {
-            threadId,
-          });
+          yield* Effect.logWarning(
+            "skipping attachment cleanup for unsafe thread id",
+            {
+              threadId,
+            },
+          );
           return;
         }
         const entries = yield* fileSystem
@@ -264,21 +284,34 @@ const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSid
           entries,
           (entry) =>
             Effect.gen(function* () {
-              const normalizedEntry = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
-              if (normalizedEntry.length === 0 || normalizedEntry.includes("/")) {
+              const normalizedEntry = entry
+                .replace(/^[/\\]+/, "")
+                .replace(/\\/g, "/");
+              if (
+                normalizedEntry.length === 0 ||
+                normalizedEntry.includes("/")
+              ) {
                 return;
               }
-              const attachmentId = parseAttachmentIdFromRelativePath(normalizedEntry);
+              const attachmentId =
+                parseAttachmentIdFromRelativePath(normalizedEntry);
               if (!attachmentId) {
                 return;
               }
-              const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachmentId);
-              if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
+              const attachmentThreadSegment =
+                parseThreadSegmentFromAttachmentId(attachmentId);
+              if (
+                !attachmentThreadSegment ||
+                attachmentThreadSegment !== threadSegment
+              ) {
                 return;
               }
-              yield* fileSystem.remove(path.join(attachmentsRootDir, normalizedEntry), {
-                force: true,
-              });
+              yield* fileSystem.remove(
+                path.join(attachmentsRootDir, normalizedEntry),
+                {
+                  force: true,
+                },
+              );
             }),
           { concurrency: 1 },
         );
@@ -295,7 +328,10 @@ const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSid
       return Effect.gen(function* () {
         const threadSegment = toSafeThreadAttachmentSegment(threadId);
         if (!threadSegment) {
-          yield* Effect.logWarning("skipping attachment prune for unsafe thread id", { threadId });
+          yield* Effect.logWarning(
+            "skipping attachment prune for unsafe thread id",
+            { threadId },
+          );
           return;
         }
         const entries = yield* fileSystem
@@ -305,16 +341,23 @@ const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSid
           entries,
           (entry) =>
             Effect.gen(function* () {
-              const relativePath = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
+              const relativePath = entry
+                .replace(/^[/\\]+/, "")
+                .replace(/\\/g, "/");
               if (relativePath.length === 0 || relativePath.includes("/")) {
                 return;
               }
-              const attachmentId = parseAttachmentIdFromRelativePath(relativePath);
+              const attachmentId =
+                parseAttachmentIdFromRelativePath(relativePath);
               if (!attachmentId) {
                 return;
               }
-              const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachmentId);
-              if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
+              const attachmentThreadSegment =
+                parseThreadSegmentFromAttachmentId(attachmentId);
+              if (
+                !attachmentThreadSegment ||
+                attachmentThreadSegment !== threadSegment
+              ) {
                 return;
               }
 
@@ -336,7 +379,6 @@ const runAttachmentSideEffects = Effect.fn(function* (sideEffects: AttachmentSid
     },
     { concurrency: 1 },
   );
-
 });
 
 const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
@@ -345,18 +387,26 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   const projectionStateRepository = yield* ProjectionStateRepository;
   const projectionProjectRepository = yield* ProjectionProjectRepository;
   const projectionThreadRepository = yield* ProjectionThreadRepository;
-  const projectionThreadMessageRepository = yield* ProjectionThreadMessageRepository;
-  const projectionThreadProposedPlanRepository = yield* ProjectionThreadProposedPlanRepository;
-  const projectionThreadActivityRepository = yield* ProjectionThreadActivityRepository;
-  const projectionThreadSessionRepository = yield* ProjectionThreadSessionRepository;
+  const projectionThreadMessageRepository =
+    yield* ProjectionThreadMessageRepository;
+  const projectionThreadProposedPlanRepository =
+    yield* ProjectionThreadProposedPlanRepository;
+  const projectionThreadActivityRepository =
+    yield* ProjectionThreadActivityRepository;
+  const projectionThreadSessionRepository =
+    yield* ProjectionThreadSessionRepository;
   const projectionTurnRepository = yield* ProjectionTurnRepository;
-  const projectionPendingApprovalRepository = yield* ProjectionPendingApprovalRepository;
+  const projectionPendingApprovalRepository =
+    yield* ProjectionPendingApprovalRepository;
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig;
 
-  const applyProjectsProjection: ProjectorDefinition["apply"] = (event, _attachmentSideEffects) =>
+  const applyProjectsProjection: ProjectorDefinition["apply"] = (
+    event,
+    _attachmentSideEffects,
+  ) =>
     Effect.gen(function* () {
       switch (event.type) {
         case "project.created":
@@ -381,14 +431,18 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           }
           yield* projectionProjectRepository.upsert({
             ...existingRow.value,
-            ...(event.payload.title !== undefined ? { title: event.payload.title } : {}),
+            ...(event.payload.title !== undefined
+              ? { title: event.payload.title }
+              : {}),
             ...(event.payload.workspaceRoot !== undefined
               ? { workspaceRoot: event.payload.workspaceRoot }
               : {}),
             ...(event.payload.defaultModel !== undefined
               ? { defaultModel: event.payload.defaultModel }
               : {}),
-            ...(event.payload.scripts !== undefined ? { scripts: event.payload.scripts } : {}),
+            ...(event.payload.scripts !== undefined
+              ? { scripts: event.payload.scripts }
+              : {}),
             updatedAt: event.payload.updatedAt,
           });
           return;
@@ -414,7 +468,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
       }
     });
 
-  const applyThreadsProjection: ProjectorDefinition["apply"] = (event, attachmentSideEffects) =>
+  const applyThreadsProjection: ProjectorDefinition["apply"] = (
+    event,
+    attachmentSideEffects,
+  ) =>
     Effect.gen(function* () {
       switch (event.type) {
         case "thread.created":
@@ -443,9 +500,15 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           }
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
-            ...(event.payload.title !== undefined ? { title: event.payload.title } : {}),
-            ...(event.payload.model !== undefined ? { model: event.payload.model } : {}),
-            ...(event.payload.branch !== undefined ? { branch: event.payload.branch } : {}),
+            ...(event.payload.title !== undefined
+              ? { title: event.payload.title }
+              : {}),
+            ...(event.payload.model !== undefined
+              ? { model: event.payload.model }
+              : {}),
+            ...(event.payload.branch !== undefined
+              ? { branch: event.payload.branch }
+              : {}),
             ...(event.payload.worktreePath !== undefined
               ? { worktreePath: event.payload.worktreePath }
               : {}),
@@ -573,9 +636,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     Effect.gen(function* () {
       switch (event.type) {
         case "thread.message-sent": {
-          const existingRows = yield* projectionThreadMessageRepository.listByThreadId({
-            threadId: event.payload.threadId,
-          });
+          const existingRows =
+            yield* projectionThreadMessageRepository.listByThreadId({
+              threadId: event.payload.threadId,
+            });
           const existingMessage = existingRows.find(
             (row) => row.messageId === event.payload.messageId,
           );
@@ -597,7 +661,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             turnId: event.payload.turnId,
             role: event.payload.role,
             text: nextText,
-            ...(nextAttachments !== undefined ? { attachments: [...nextAttachments] } : {}),
+            ...(nextAttachments !== undefined
+              ? { attachments: [...nextAttachments] }
+              : {}),
             isStreaming: event.payload.streaming,
             createdAt: existingMessage?.createdAt ?? event.payload.createdAt,
             updatedAt: event.payload.updatedAt,
@@ -606,9 +672,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         }
 
         case "thread.reverted": {
-          const existingRows = yield* projectionThreadMessageRepository.listByThreadId({
-            threadId: event.payload.threadId,
-          });
+          const existingRows =
+            yield* projectionThreadMessageRepository.listByThreadId({
+              threadId: event.payload.threadId,
+            });
           if (existingRows.length === 0) {
             return;
           }
@@ -628,12 +695,19 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           yield* projectionThreadMessageRepository.deleteByThreadId({
             threadId: event.payload.threadId,
           });
-          yield* Effect.forEach(keptRows, projectionThreadMessageRepository.upsert, {
-            concurrency: 1,
-          }).pipe(Effect.asVoid);
+          yield* Effect.forEach(
+            keptRows,
+            projectionThreadMessageRepository.upsert,
+            {
+              concurrency: 1,
+            },
+          ).pipe(Effect.asVoid);
           attachmentSideEffects.prunedThreadRelativePaths.set(
             event.payload.threadId,
-            collectThreadAttachmentRelativePaths(event.payload.threadId, keptRows),
+            collectThreadAttachmentRelativePaths(
+              event.payload.threadId,
+              keptRows,
+            ),
           );
           return;
         }
@@ -661,9 +735,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           return;
 
         case "thread.reverted": {
-          const existingRows = yield* projectionThreadProposedPlanRepository.listByThreadId({
-            threadId: event.payload.threadId,
-          });
+          const existingRows =
+            yield* projectionThreadProposedPlanRepository.listByThreadId({
+              threadId: event.payload.threadId,
+            });
           if (existingRows.length === 0) {
             return;
           }
@@ -683,9 +758,13 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           yield* projectionThreadProposedPlanRepository.deleteByThreadId({
             threadId: event.payload.threadId,
           });
-          yield* Effect.forEach(keptRows, projectionThreadProposedPlanRepository.upsert, {
-            concurrency: 1,
-          }).pipe(Effect.asVoid);
+          yield* Effect.forEach(
+            keptRows,
+            projectionThreadProposedPlanRepository.upsert,
+            {
+              concurrency: 1,
+            },
+          ).pipe(Effect.asVoid);
           return;
         }
 
@@ -717,9 +796,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           return;
 
         case "thread.reverted": {
-          const existingRows = yield* projectionThreadActivityRepository.listByThreadId({
-            threadId: event.payload.threadId,
-          });
+          const existingRows =
+            yield* projectionThreadActivityRepository.listByThreadId({
+              threadId: event.payload.threadId,
+            });
           if (existingRows.length === 0) {
             return;
           }
@@ -737,9 +817,13 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           yield* projectionThreadActivityRepository.deleteByThreadId({
             threadId: event.payload.threadId,
           });
-          yield* Effect.forEach(keptRows, projectionThreadActivityRepository.upsert, {
-            concurrency: 1,
-          }).pipe(Effect.asVoid);
+          yield* Effect.forEach(
+            keptRows,
+            projectionThreadActivityRepository.upsert,
+            {
+              concurrency: 1,
+            },
+          ).pipe(Effect.asVoid);
           return;
         }
 
@@ -785,6 +869,50 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         case "thread.session-set": {
           const turnId = event.payload.session.activeTurnId;
           if (turnId === null || event.payload.session.status !== "running") {
+            yield* projectionTurnRepository.deletePendingTurnStartByThreadId({
+              threadId: event.payload.threadId,
+            });
+
+            if (
+              turnId !== null ||
+              event.payload.session.status === "starting"
+            ) {
+              return;
+            }
+
+            const existingTurns =
+              yield* projectionTurnRepository.listByThreadId({
+                threadId: event.payload.threadId,
+              });
+            const runningTurn = existingTurns
+              .toReversed()
+              .find(
+                (candidate) =>
+                  candidate.turnId !== null && candidate.state === "running",
+              );
+
+            if (!runningTurn || runningTurn.turnId === null) {
+              return;
+            }
+
+            const reconciledState =
+              event.payload.session.status === "error"
+                ? "error"
+                : event.payload.session.status === "stopped"
+                  ? "interrupted"
+                  : "completed";
+
+            yield* projectionTurnRepository.upsertByTurnId({
+              ...runningTurn,
+              turnId: runningTurn.turnId,
+              state: reconciledState,
+              startedAt:
+                runningTurn.startedAt ?? event.payload.session.updatedAt,
+              requestedAt:
+                runningTurn.requestedAt ?? event.payload.session.updatedAt,
+              completedAt:
+                runningTurn.completedAt ?? event.payload.session.updatedAt,
+            });
             return;
           }
 
@@ -792,12 +920,14 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             threadId: event.payload.threadId,
             turnId,
           });
-          const pendingTurnStart = yield* projectionTurnRepository.getPendingTurnStartByThreadId({
-            threadId: event.payload.threadId,
-          });
+          const pendingTurnStart =
+            yield* projectionTurnRepository.getPendingTurnStartByThreadId({
+              threadId: event.payload.threadId,
+            });
           if (Option.isSome(existingTurn)) {
             const nextState =
-              existingTurn.value.state === "completed" || existingTurn.value.state === "error"
+              existingTurn.value.state === "completed" ||
+              existingTurn.value.state === "error"
                 ? existingTurn.value.state
                 : "running";
             yield* projectionTurnRepository.upsertByTurnId({
@@ -805,7 +935,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               state: nextState,
               pendingMessageId:
                 existingTurn.value.pendingMessageId ??
-                (Option.isSome(pendingTurnStart) ? pendingTurnStart.value.messageId : null),
+                (Option.isSome(pendingTurnStart)
+                  ? pendingTurnStart.value.messageId
+                  : null),
               startedAt:
                 existingTurn.value.startedAt ??
                 (Option.isSome(pendingTurnStart)
@@ -847,7 +979,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         }
 
         case "thread.message-sent": {
-          if (event.payload.turnId === null || event.payload.role !== "assistant") {
+          if (
+            event.payload.turnId === null ||
+            event.payload.role !== "assistant"
+          ) {
             return;
           }
           const existingTurn = yield* projectionTurnRepository.getByTurnId({
@@ -868,8 +1003,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               completedAt: event.payload.streaming
                 ? existingTurn.value.completedAt
                 : (existingTurn.value.completedAt ?? event.payload.updatedAt),
-              startedAt: existingTurn.value.startedAt ?? event.payload.createdAt,
-              requestedAt: existingTurn.value.requestedAt ?? event.payload.createdAt,
+              startedAt:
+                existingTurn.value.startedAt ?? event.payload.createdAt,
+              requestedAt:
+                existingTurn.value.requestedAt ?? event.payload.createdAt,
             });
             return;
           }
@@ -881,7 +1018,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             state: event.payload.streaming ? "running" : "completed",
             requestedAt: event.payload.createdAt,
             startedAt: event.payload.createdAt,
-            completedAt: event.payload.streaming ? null : event.payload.updatedAt,
+            completedAt: event.payload.streaming
+              ? null
+              : event.payload.updatedAt,
             checkpointTurnCount: null,
             checkpointRef: null,
             checkpointStatus: null,
@@ -902,9 +1041,12 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             yield* projectionTurnRepository.upsertByTurnId({
               ...existingTurn.value,
               state: "interrupted",
-              completedAt: existingTurn.value.completedAt ?? event.payload.createdAt,
-              startedAt: existingTurn.value.startedAt ?? event.payload.createdAt,
-              requestedAt: existingTurn.value.requestedAt ?? event.payload.createdAt,
+              completedAt:
+                existingTurn.value.completedAt ?? event.payload.createdAt,
+              startedAt:
+                existingTurn.value.startedAt ?? event.payload.createdAt,
+              requestedAt:
+                existingTurn.value.requestedAt ?? event.payload.createdAt,
             });
             return;
           }
@@ -930,7 +1072,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             threadId: event.payload.threadId,
             turnId: event.payload.turnId,
           });
-          const nextState = event.payload.status === "error" ? "error" : "completed";
+          const nextState =
+            event.payload.status === "error" ? "error" : "completed";
           yield* projectionTurnRepository.clearCheckpointTurnConflict({
             threadId: event.payload.threadId,
             turnId: event.payload.turnId,
@@ -946,8 +1089,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               checkpointRef: event.payload.checkpointRef,
               checkpointStatus: event.payload.status,
               checkpointFiles: event.payload.files,
-              startedAt: existingTurn.value.startedAt ?? event.payload.completedAt,
-              requestedAt: existingTurn.value.requestedAt ?? event.payload.completedAt,
+              startedAt:
+                existingTurn.value.startedAt ?? event.payload.completedAt,
+              requestedAt:
+                existingTurn.value.requestedAt ?? event.payload.completedAt,
               completedAt: event.payload.completedAt,
             });
             return;
@@ -1001,7 +1146,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
       }
     });
 
-  const applyCheckpointsProjection: ProjectorDefinition["apply"] = () => Effect.void;
+  const applyCheckpointsProjection: ProjectorDefinition["apply"] = () =>
+    Effect.void;
 
   const applyPendingApprovalsProjection: ProjectorDefinition["apply"] = (
     event,
@@ -1017,15 +1163,17 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
           if (requestId === null) {
             return;
           }
-          const existingRow = yield* projectionPendingApprovalRepository.getByRequestId({
-            requestId,
-          });
+          const existingRow =
+            yield* projectionPendingApprovalRepository.getByRequestId({
+              requestId,
+            });
           if (event.payload.activity.kind === "approval.resolved") {
             const resolvedDecisionRaw =
               typeof event.payload.activity.payload === "object" &&
               event.payload.activity.payload !== null &&
               "decision" in event.payload.activity.payload
-                ? (event.payload.activity.payload as { decision?: unknown }).decision
+                ? (event.payload.activity.payload as { decision?: unknown })
+                    .decision
                 : null;
             const resolvedDecision =
               resolvedDecisionRaw === "accept" ||
@@ -1051,7 +1199,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             });
             return;
           }
-          if (Option.isSome(existingRow) && existingRow.value.status === "resolved") {
+          if (
+            Option.isSome(existingRow) &&
+            existingRow.value.status === "resolved"
+          ) {
             return;
           }
           yield* projectionPendingApprovalRepository.upsert({
@@ -1069,15 +1220,18 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         }
 
         case "thread.approval-response-requested": {
-          const existingRow = yield* projectionPendingApprovalRepository.getByRequestId({
-            requestId: event.payload.requestId,
-          });
+          const existingRow =
+            yield* projectionPendingApprovalRepository.getByRequestId({
+              requestId: event.payload.requestId,
+            });
           yield* projectionPendingApprovalRepository.upsert({
             requestId: event.payload.requestId,
             threadId: Option.isSome(existingRow)
               ? existingRow.value.threadId
               : event.payload.threadId,
-            turnId: Option.isSome(existingRow) ? existingRow.value.turnId : null,
+            turnId: Option.isSome(existingRow)
+              ? existingRow.value.turnId
+              : null,
             status: "resolved",
             decision: event.payload.decision,
             createdAt: Option.isSome(existingRow)
@@ -1132,7 +1286,10 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
     },
   ];
 
-  const runProjectorForEvent = (projector: ProjectorDefinition, event: OrchestrationEvent) =>
+  const runProjectorForEvent = (
+    projector: ProjectorDefinition,
+    event: OrchestrationEvent,
+  ) =>
     Effect.gen(function* () {
       const attachmentSideEffects: AttachmentSideEffects = {
         deletedThreadIds: new Set<string>(),
@@ -1153,12 +1310,15 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
 
       yield* runAttachmentSideEffects(attachmentSideEffects).pipe(
         Effect.catch((cause) =>
-          Effect.logWarning("failed to apply projected attachment side-effects", {
-            projector: projector.name,
-            sequence: event.sequence,
-            eventType: event.type,
-            cause,
-          }),
+          Effect.logWarning(
+            "failed to apply projected attachment side-effects",
+            {
+              projector: projector.name,
+              sequence: event.sequence,
+              eventType: event.type,
+              cause,
+            },
+          ),
         ),
       );
     });
@@ -1179,37 +1339,46 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
         ),
       );
 
-  const projectEvent: OrchestrationProjectionPipelineShape["projectEvent"] = (event) =>
-    Effect.forEach(projectors, (projector) => runProjectorForEvent(projector, event), {
-      concurrency: 1,
-    }).pipe(
+  const projectEvent: OrchestrationProjectionPipelineShape["projectEvent"] = (
+    event,
+  ) =>
+    Effect.forEach(
+      projectors,
+      (projector) => runProjectorForEvent(projector, event),
+      {
+        concurrency: 1,
+      },
+    ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ServerConfig, serverConfig),
       Effect.asVoid,
       Effect.catchTag("SqlError", (sqlError) =>
-        Effect.fail(toPersistenceSqlError("ProjectionPipeline.projectEvent:query")(sqlError)),
+        Effect.fail(
+          toPersistenceSqlError("ProjectionPipeline.projectEvent:query")(
+            sqlError,
+          ),
+        ),
       ),
     );
 
-  const bootstrap: OrchestrationProjectionPipelineShape["bootstrap"] = Effect.forEach(
-    projectors,
-    bootstrapProjector,
-    { concurrency: 1 },
-  ).pipe(
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
-    Effect.provideService(ServerConfig, serverConfig),
-    Effect.asVoid,
-    Effect.tap(() =>
-      Effect.log("orchestration projection pipeline bootstrapped").pipe(
-        Effect.annotateLogs({ projectors: projectors.length }),
+  const bootstrap: OrchestrationProjectionPipelineShape["bootstrap"] =
+    Effect.forEach(projectors, bootstrapProjector, { concurrency: 1 }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ServerConfig, serverConfig),
+      Effect.asVoid,
+      Effect.tap(() =>
+        Effect.log("orchestration projection pipeline bootstrapped").pipe(
+          Effect.annotateLogs({ projectors: projectors.length }),
+        ),
       ),
-    ),
-    Effect.catchTag("SqlError", (sqlError) =>
-      Effect.fail(toPersistenceSqlError("ProjectionPipeline.bootstrap:query")(sqlError)),
-    ),
-  );
+      Effect.catchTag("SqlError", (sqlError) =>
+        Effect.fail(
+          toPersistenceSqlError("ProjectionPipeline.bootstrap:query")(sqlError),
+        ),
+      ),
+    );
 
   return {
     bootstrap,

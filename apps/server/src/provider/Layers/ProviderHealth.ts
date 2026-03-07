@@ -16,7 +16,15 @@ import type {
 import { Effect, Layer, Option, Result, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-import { ProviderHealth, type ProviderHealthShape } from "../Services/ProviderHealth";
+import {
+  formatCodexCliUpgradeMessage,
+  isCodexCliVersionSupported,
+  parseCodexCliVersion,
+} from "../codexCliVersion";
+import {
+  ProviderHealth,
+  type ProviderHealthShape,
+} from "../Services/ProviderHealth";
 
 const DEFAULT_TIMEOUT_MS = 4_000;
 const CODEX_PROVIDER = "codex" as const;
@@ -72,7 +80,12 @@ function extractAuthBoolean(value: unknown): boolean | undefined {
   if (!value || typeof value !== "object") return undefined;
 
   const record = value as Record<string, unknown>;
-  for (const key of ["authenticated", "isAuthenticated", "loggedIn", "isLoggedIn"] as const) {
+  for (const key of [
+    "authenticated",
+    "isAuthenticated",
+    "loggedIn",
+    "isLoggedIn",
+  ] as const) {
     if (typeof record[key] === "boolean") return record[key];
   }
   for (const key of ["auth", "status", "session", "account"] as const) {
@@ -97,7 +110,8 @@ export function parseAuthStatusFromOutput(result: CommandResult): {
     return {
       status: "warning",
       authStatus: "unknown",
-      message: "Codex CLI authentication status command is unavailable in this Codex version.",
+      message:
+        "Codex CLI authentication status command is unavailable in this Codex version.",
     };
   }
 
@@ -111,14 +125,18 @@ export function parseAuthStatusFromOutput(result: CommandResult): {
     return {
       status: "error",
       authStatus: "unauthenticated",
-      message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+      message:
+        "Codex CLI is not authenticated. Run `codex login` and try again.",
     };
   }
 
   const parsedAuth = (() => {
     const trimmed = result.stdout.trim();
     if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) {
-      return { attemptedJsonParse: false as const, auth: undefined as boolean | undefined };
+      return {
+        attemptedJsonParse: false as const,
+        auth: undefined as boolean | undefined,
+      };
     }
     try {
       return {
@@ -126,7 +144,10 @@ export function parseAuthStatusFromOutput(result: CommandResult): {
         auth: extractAuthBoolean(JSON.parse(trimmed)),
       };
     } catch {
-      return { attemptedJsonParse: false as const, auth: undefined as boolean | undefined };
+      return {
+        attemptedJsonParse: false as const,
+        auth: undefined as boolean | undefined,
+      };
     }
   })();
 
@@ -137,7 +158,8 @@ export function parseAuthStatusFromOutput(result: CommandResult): {
     return {
       status: "error",
       authStatus: "unauthenticated",
-      message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+      message:
+        "Codex CLI is not authenticated. Run `codex login` and try again.",
     };
   }
   if (parsedAuth.attemptedJsonParse) {
@@ -164,7 +186,9 @@ export function parseAuthStatusFromOutput(result: CommandResult): {
 
 // ── Effect-native command execution ─────────────────────────────────
 
-const collectStreamAsString = <E>(stream: Stream.Stream<Uint8Array, E>): Effect.Effect<string, E> =>
+const collectStreamAsString = <E>(
+  stream: Stream.Stream<Uint8Array, E>,
+): Effect.Effect<string, E> =>
   Stream.runFold(
     stream,
     () => "",
@@ -228,7 +252,8 @@ export const checkCodexProviderStatus: Effect.Effect<
       available: false,
       authStatus: "unknown" as const,
       checkedAt,
-      message: "Codex CLI is installed but failed to run. Timed out while running command.",
+      message:
+        "Codex CLI is installed but failed to run. Timed out while running command.",
     };
   }
 
@@ -244,6 +269,20 @@ export const checkCodexProviderStatus: Effect.Effect<
       message: detail
         ? `Codex CLI is installed but failed to run. ${detail}`
         : "Codex CLI is installed but failed to run.",
+    };
+  }
+
+  const parsedVersion = parseCodexCliVersion(
+    `${version.stdout}\n${version.stderr}`,
+  );
+  if (parsedVersion && !isCodexCliVersionSupported(parsedVersion)) {
+    return {
+      provider: CODEX_PROVIDER,
+      status: "error" as const,
+      available: false,
+      authStatus: "unknown" as const,
+      checkedAt,
+      message: formatCodexCliUpgradeMessage(parsedVersion),
     };
   }
 
@@ -275,7 +314,8 @@ export const checkCodexProviderStatus: Effect.Effect<
       available: true,
       authStatus: "unknown" as const,
       checkedAt,
-      message: "Could not verify Codex authentication status. Timed out while running command.",
+      message:
+        "Could not verify Codex authentication status. Timed out while running command.",
     };
   }
 

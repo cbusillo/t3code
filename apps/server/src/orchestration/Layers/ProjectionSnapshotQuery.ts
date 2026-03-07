@@ -49,7 +49,9 @@ const ProjectionProjectDbRowSchema = ProjectionProject.mapFields(
 const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields(
   Struct.assign({
     isStreaming: Schema.Number,
-    attachments: Schema.NullOr(Schema.fromJsonString(Schema.Array(ChatAttachment))),
+    attachments: Schema.NullOr(
+      Schema.fromJsonString(Schema.Array(ChatAttachment)),
+    ),
   }),
 );
 const ProjectionThreadProposedPlanDbRowSchema = ProjectionThreadProposedPlan;
@@ -95,7 +97,9 @@ function maxIso(left: string | null, right: string): string {
 }
 
 function computeSnapshotSequence(
-  stateRows: ReadonlyArray<Schema.Schema.Type<typeof ProjectionStateDbRowSchema>>,
+  stateRows: ReadonlyArray<
+    Schema.Schema.Type<typeof ProjectionStateDbRowSchema>
+  >,
 ): number {
   if (stateRows.length === 0) {
     return 0;
@@ -118,7 +122,10 @@ function computeSnapshotSequence(
   return Number.isFinite(minSequence) ? minSequence : 0;
 }
 
-function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: string) {
+function toPersistenceSqlOrDecodeError(
+  sqlOperation: string,
+  decodeOperation: string,
+) {
   return (cause: unknown): ProjectionRepositoryError =>
     Schema.isSchemaError(cause)
       ? toPersistenceDecodeError(decodeOperation)(cause)
@@ -393,10 +400,22 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             ),
           ]);
 
-          const messagesByThread = new Map<string, Array<OrchestrationMessage>>();
-          const proposedPlansByThread = new Map<string, Array<OrchestrationProposedPlan>>();
-          const activitiesByThread = new Map<string, Array<OrchestrationThreadActivity>>();
-          const checkpointsByThread = new Map<string, Array<OrchestrationCheckpointSummary>>();
+          const messagesByThread = new Map<
+            string,
+            Array<OrchestrationMessage>
+          >();
+          const proposedPlansByThread = new Map<
+            string,
+            Array<OrchestrationProposedPlan>
+          >();
+          const activitiesByThread = new Map<
+            string,
+            Array<OrchestrationThreadActivity>
+          >();
+          const checkpointsByThread = new Map<
+            string,
+            Array<OrchestrationCheckpointSummary>
+          >();
           const sessionsByThread = new Map<string, OrchestrationSession>();
           const latestTurnByThread = new Map<string, OrchestrationLatestTurn>();
 
@@ -419,7 +438,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               id: row.messageId,
               role: row.role,
               text: row.text,
-              ...(row.attachments !== null ? { attachments: row.attachments } : {}),
+              ...(row.attachments !== null
+                ? { attachments: row.attachments }
+                : {}),
               turnId: row.turnId,
               streaming: row.isStreaming === 1,
               createdAt: row.createdAt,
@@ -430,7 +451,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
           for (const row of proposedPlanRows) {
             updatedAt = maxIso(updatedAt, row.updatedAt);
-            const threadProposedPlans = proposedPlansByThread.get(row.threadId) ?? [];
+            const threadProposedPlans =
+              proposedPlansByThread.get(row.threadId) ?? [];
             threadProposedPlans.push({
               id: row.planId,
               turnId: row.turnId,
@@ -459,7 +481,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
           for (const row of checkpointRows) {
             updatedAt = maxIso(updatedAt, row.completedAt);
-            const threadCheckpoints = checkpointsByThread.get(row.threadId) ?? [];
+            const threadCheckpoints =
+              checkpointsByThread.get(row.threadId) ?? [];
             threadCheckpoints.push({
               turnId: row.turnId,
               checkpointTurnCount: row.checkpointTurnCount,
@@ -513,16 +536,46 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             });
           }
 
-          const projects: Array<OrchestrationProject> = projectRows.map((row) => ({
-            id: row.projectId,
-            title: row.title,
-            workspaceRoot: row.workspaceRoot,
-            defaultModel: row.defaultModel,
-            scripts: row.scripts,
-            createdAt: row.createdAt,
-            updatedAt: row.updatedAt,
-            deletedAt: row.deletedAt,
-          }));
+          for (const [threadId, latestTurn] of latestTurnByThread) {
+            if (latestTurn.state !== "running") {
+              continue;
+            }
+            const session = sessionsByThread.get(threadId);
+            if (
+              !session ||
+              session.status === "running" ||
+              session.activeTurnId !== null
+            ) {
+              continue;
+            }
+            if (session.status === "starting") {
+              continue;
+            }
+
+            latestTurnByThread.set(threadId, {
+              ...latestTurn,
+              state:
+                session.status === "error"
+                  ? "error"
+                  : session.status === "stopped"
+                    ? "interrupted"
+                    : "completed",
+              completedAt: latestTurn.completedAt ?? session.updatedAt,
+            });
+          }
+
+          const projects: Array<OrchestrationProject> = projectRows.map(
+            (row) => ({
+              id: row.projectId,
+              title: row.title,
+              workspaceRoot: row.workspaceRoot,
+              defaultModel: row.defaultModel,
+              scripts: row.scripts,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+              deletedAt: row.deletedAt,
+            }),
+          );
 
           const threads: Array<OrchestrationThread> = threadRows.map((row) => ({
             id: row.threadId,
@@ -553,7 +606,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
           return yield* decodeReadModel(snapshot).pipe(
             Effect.mapError(
-              toPersistenceDecodeError("ProjectionSnapshotQuery.getSnapshot:decodeReadModel"),
+              toPersistenceDecodeError(
+                "ProjectionSnapshotQuery.getSnapshot:decodeReadModel",
+              ),
             ),
           );
         }),
@@ -563,7 +618,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           if (isPersistenceError(error)) {
             return error;
           }
-          return toPersistenceSqlError("ProjectionSnapshotQuery.getSnapshot:query")(error);
+          return toPersistenceSqlError(
+            "ProjectionSnapshotQuery.getSnapshot:query",
+          )(error);
         }),
       );
 

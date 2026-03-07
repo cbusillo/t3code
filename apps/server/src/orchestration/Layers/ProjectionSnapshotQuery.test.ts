@@ -19,23 +19,28 @@ const asProjectId = (value: string): ProjectId => ProjectId.makeUnsafe(value);
 const asTurnId = (value: string): TurnId => TurnId.makeUnsafe(value);
 const asMessageId = (value: string): MessageId => MessageId.makeUnsafe(value);
 const asEventId = (value: string): EventId => EventId.makeUnsafe(value);
-const asCheckpointRef = (value: string): CheckpointRef => CheckpointRef.makeUnsafe(value);
+const asCheckpointRef = (value: string): CheckpointRef =>
+  CheckpointRef.makeUnsafe(value);
 
 const projectionSnapshotLayer = it.layer(
-  OrchestrationProjectionSnapshotQueryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+  OrchestrationProjectionSnapshotQueryLive.pipe(
+    Layer.provideMerge(SqlitePersistenceMemory),
+  ),
 );
 
 projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
-  it.effect("hydrates read model from projection tables and computes snapshot sequence", () =>
-    Effect.gen(function* () {
-      const snapshotQuery = yield* ProjectionSnapshotQuery;
-      const sql = yield* SqlClient.SqlClient;
+  it.effect(
+    "hydrates read model from projection tables and computes snapshot sequence",
+    () =>
+      Effect.gen(function* () {
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
 
-      yield* sql`DELETE FROM projection_projects`;
-      yield* sql`DELETE FROM projection_state`;
-      yield* sql`DELETE FROM projection_turns`;
+        yield* sql`DELETE FROM projection_projects`;
+        yield* sql`DELETE FROM projection_state`;
+        yield* sql`DELETE FROM projection_turns`;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_projects (
           project_id,
           title,
@@ -58,7 +63,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_threads (
           thread_id,
           project_id,
@@ -85,7 +90,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_thread_messages (
           message_id,
           thread_id,
@@ -108,7 +113,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_thread_activities (
           activity_id,
           thread_id,
@@ -131,7 +136,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_thread_sessions (
           thread_id,
           status,
@@ -156,7 +161,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_turns (
           thread_id,
           turn_id,
@@ -187,9 +192,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      let sequence = 5;
-      for (const projector of Object.values(ORCHESTRATION_PROJECTOR_NAMES)) {
-        yield* sql`
+        let sequence = 5;
+        for (const projector of Object.values(ORCHESTRATION_PROJECTOR_NAMES)) {
+          yield* sql`
           INSERT INTO projection_state (
             projector,
             last_applied_sequence,
@@ -201,99 +206,240 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             '2026-02-24T00:00:09.000Z'
           )
         `;
-        sequence += 1;
-      }
+          sequence += 1;
+        }
 
-      const snapshot = yield* snapshotQuery.getSnapshot();
+        const snapshot = yield* snapshotQuery.getSnapshot();
 
-      assert.equal(snapshot.snapshotSequence, 5);
-      assert.equal(snapshot.updatedAt, "2026-02-24T00:00:09.000Z");
-      assert.deepEqual(snapshot.projects, [
-        {
-          id: asProjectId("project-1"),
-          title: "Project 1",
-          workspaceRoot: "/tmp/project-1",
-          defaultModel: "gpt-5-codex",
-          scripts: [
-            {
-              id: "script-1",
-              name: "Build",
-              command: "bun run build",
-              icon: "build",
-              runOnWorktreeCreate: false,
-            },
-          ],
-          createdAt: "2026-02-24T00:00:00.000Z",
-          updatedAt: "2026-02-24T00:00:01.000Z",
-          deletedAt: null,
-        },
-      ]);
-      assert.deepEqual(snapshot.threads, [
-        {
-          id: ThreadId.makeUnsafe("thread-1"),
-          projectId: asProjectId("project-1"),
-          title: "Thread 1",
-          model: "gpt-5-codex",
-          interactionMode: "default",
-          runtimeMode: "full-access",
-          branch: null,
-          worktreePath: null,
-          latestTurn: {
-            turnId: asTurnId("turn-1"),
-            state: "completed",
-            requestedAt: "2026-02-24T00:00:08.000Z",
-            startedAt: "2026-02-24T00:00:08.000Z",
-            completedAt: "2026-02-24T00:00:08.000Z",
-            assistantMessageId: asMessageId("message-1"),
+        assert.equal(snapshot.snapshotSequence, 5);
+        assert.equal(snapshot.updatedAt, "2026-02-24T00:00:09.000Z");
+        assert.deepEqual(snapshot.projects, [
+          {
+            id: asProjectId("project-1"),
+            title: "Project 1",
+            workspaceRoot: "/tmp/project-1",
+            defaultModel: "gpt-5-codex",
+            scripts: [
+              {
+                id: "script-1",
+                name: "Build",
+                command: "bun run build",
+                icon: "build",
+                runOnWorktreeCreate: false,
+              },
+            ],
+            createdAt: "2026-02-24T00:00:00.000Z",
+            updatedAt: "2026-02-24T00:00:01.000Z",
+            deletedAt: null,
           },
-          createdAt: "2026-02-24T00:00:02.000Z",
-          updatedAt: "2026-02-24T00:00:03.000Z",
-          deletedAt: null,
-          messages: [
-            {
-              id: asMessageId("message-1"),
-              role: "assistant",
-              text: "hello from projection",
+        ]);
+        assert.deepEqual(snapshot.threads, [
+          {
+            id: ThreadId.makeUnsafe("thread-1"),
+            projectId: asProjectId("project-1"),
+            title: "Thread 1",
+            model: "gpt-5-codex",
+            interactionMode: "default",
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            latestTurn: {
               turnId: asTurnId("turn-1"),
-              streaming: false,
-              createdAt: "2026-02-24T00:00:04.000Z",
-              updatedAt: "2026-02-24T00:00:05.000Z",
-            },
-          ],
-          proposedPlans: [],
-          activities: [
-            {
-              id: asEventId("activity-1"),
-              tone: "info",
-              kind: "runtime.note",
-              summary: "provider started",
-              payload: { stage: "start" },
-              turnId: asTurnId("turn-1"),
-              createdAt: "2026-02-24T00:00:06.000Z",
-            },
-          ],
-          checkpoints: [
-            {
-              turnId: asTurnId("turn-1"),
-              checkpointTurnCount: 1,
-              checkpointRef: asCheckpointRef("checkpoint-1"),
-              status: "ready",
-              files: [{ path: "README.md", kind: "modified", additions: 2, deletions: 1 }],
-              assistantMessageId: asMessageId("message-1"),
+              state: "completed",
+              requestedAt: "2026-02-24T00:00:08.000Z",
+              startedAt: "2026-02-24T00:00:08.000Z",
               completedAt: "2026-02-24T00:00:08.000Z",
+              assistantMessageId: asMessageId("message-1"),
             },
-          ],
-          session: {
-            threadId: ThreadId.makeUnsafe("thread-1"),
-            status: "running",
-            providerName: "codex",
-            runtimeMode: "approval-required",
-            activeTurnId: asTurnId("turn-1"),
-            lastError: null,
-            updatedAt: "2026-02-24T00:00:07.000Z",
+            createdAt: "2026-02-24T00:00:02.000Z",
+            updatedAt: "2026-02-24T00:00:03.000Z",
+            deletedAt: null,
+            messages: [
+              {
+                id: asMessageId("message-1"),
+                role: "assistant",
+                text: "hello from projection",
+                turnId: asTurnId("turn-1"),
+                streaming: false,
+                createdAt: "2026-02-24T00:00:04.000Z",
+                updatedAt: "2026-02-24T00:00:05.000Z",
+              },
+            ],
+            proposedPlans: [],
+            activities: [
+              {
+                id: asEventId("activity-1"),
+                tone: "info",
+                kind: "runtime.note",
+                summary: "provider started",
+                payload: { stage: "start" },
+                turnId: asTurnId("turn-1"),
+                createdAt: "2026-02-24T00:00:06.000Z",
+              },
+            ],
+            checkpoints: [
+              {
+                turnId: asTurnId("turn-1"),
+                checkpointTurnCount: 1,
+                checkpointRef: asCheckpointRef("checkpoint-1"),
+                status: "ready",
+                files: [
+                  {
+                    path: "README.md",
+                    kind: "modified",
+                    additions: 2,
+                    deletions: 1,
+                  },
+                ],
+                assistantMessageId: asMessageId("message-1"),
+                completedAt: "2026-02-24T00:00:08.000Z",
+              },
+            ],
+            session: {
+              threadId: ThreadId.makeUnsafe("thread-1"),
+              status: "running",
+              providerName: "codex",
+              runtimeMode: "approval-required",
+              activeTurnId: asTurnId("turn-1"),
+              lastError: null,
+              updatedAt: "2026-02-24T00:00:07.000Z",
+            },
           },
-        },
-      ]);
-    }),
+        ]);
+      }),
+  );
+
+  it.effect(
+    "reconciles stale running latest turns against settled session state",
+    () =>
+      Effect.gen(function* () {
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`DELETE FROM projection_projects`;
+        yield* sql`DELETE FROM projection_threads`;
+        yield* sql`DELETE FROM projection_thread_sessions`;
+        yield* sql`DELETE FROM projection_turns`;
+
+        yield* sql`
+        INSERT INTO projection_projects (
+          project_id,
+          title,
+          workspace_root,
+          default_model,
+          scripts_json,
+          created_at,
+          updated_at,
+          deleted_at
+        )
+        VALUES (
+          'project-stale',
+          'Stale Project',
+          '/tmp/stale-project',
+          'gpt-5-codex',
+          '[]',
+          '2026-02-24T01:00:00.000Z',
+          '2026-02-24T01:00:00.000Z',
+          NULL
+        )
+      `;
+
+        yield* sql`
+        INSERT INTO projection_threads (
+          thread_id,
+          project_id,
+          title,
+          model,
+          branch,
+          worktree_path,
+          latest_turn_id,
+          created_at,
+          updated_at,
+          deleted_at
+        )
+        VALUES (
+          'thread-stale',
+          'project-stale',
+          'Stale Thread',
+          'gpt-5-codex',
+          NULL,
+          NULL,
+          'turn-stale',
+          '2026-02-24T01:00:01.000Z',
+          '2026-02-24T01:00:01.000Z',
+          NULL
+        )
+      `;
+
+        yield* sql`
+        INSERT INTO projection_turns (
+          thread_id,
+          turn_id,
+          pending_message_id,
+          assistant_message_id,
+          state,
+          requested_at,
+          started_at,
+          completed_at,
+          checkpoint_turn_count,
+          checkpoint_ref,
+          checkpoint_status,
+          checkpoint_files_json
+        )
+        VALUES (
+          'thread-stale',
+          'turn-stale',
+          'message-stale',
+          NULL,
+          'running',
+          '2026-02-24T01:00:02.000Z',
+          '2026-02-24T01:00:02.000Z',
+          NULL,
+          NULL,
+          NULL,
+          NULL,
+          '[]'
+        )
+      `;
+
+        yield* sql`
+        INSERT INTO projection_thread_sessions (
+          thread_id,
+          status,
+          provider_name,
+          provider_session_id,
+          provider_thread_id,
+          runtime_mode,
+          active_turn_id,
+          last_error,
+          updated_at
+        )
+        VALUES (
+          'thread-stale',
+          'ready',
+          'codex',
+          'provider-session-stale',
+          'provider-thread-stale',
+          'full-access',
+          NULL,
+          NULL,
+          '2026-02-24T01:00:09.000Z'
+        )
+      `;
+
+        const snapshot = yield* snapshotQuery.getSnapshot();
+        const thread = snapshot.threads.find(
+          (entry) => entry.id === ThreadId.makeUnsafe("thread-stale"),
+        );
+
+        assert.deepEqual(thread?.latestTurn, {
+          turnId: asTurnId("turn-stale"),
+          state: "completed",
+          requestedAt: "2026-02-24T01:00:02.000Z",
+          startedAt: "2026-02-24T01:00:02.000Z",
+          completedAt: "2026-02-24T01:00:09.000Z",
+          assistantMessageId: null,
+        });
+      }),
   );
 });

@@ -11,8 +11,15 @@ import { QueryClient, useQueryClient } from "@tanstack/react-query";
 
 import { APP_DISPLAY_NAME } from "../branding";
 import { Button } from "../components/ui/button";
-import { AnchoredToastProvider, ToastProvider, toastManager } from "../components/ui/toast";
-import { serverConfigQueryOptions, serverQueryKeys } from "../lib/serverReactQuery";
+import {
+  AnchoredToastProvider,
+  ToastProvider,
+  toastManager,
+} from "../components/ui/toast";
+import {
+  serverConfigQueryOptions,
+  serverQueryKeys,
+} from "../lib/serverReactQuery";
 import { readNativeApi } from "../nativeApi";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useStore } from "../store";
@@ -32,6 +39,9 @@ export const Route = createRootRouteWithContext<{
     meta: [{ name: "title", content: APP_DISPLAY_NAME }],
   }),
 });
+
+const RECOVERABLE_MODULE_ERROR_STORAGE_KEY = "t3code:recoverable-module-error";
+const RECOVERABLE_MODULE_ERROR_RELOAD_WINDOW_MS = 15_000;
 
 function RootRouteView() {
   if (!readNativeApi()) {
@@ -60,6 +70,31 @@ function RootRouteView() {
 function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
   const message = errorMessage(error);
   const details = errorDetails(error);
+  const shouldAutoRecover = isRecoverableModuleError(error);
+
+  useEffect(() => {
+    if (!shouldAutoRecover || typeof window === "undefined") {
+      return;
+    }
+
+    const now = Date.now();
+    const signature = `${window.location.pathname}|${message}`;
+    const previousAttempt = readRecoverableModuleErrorAttempt();
+
+    if (
+      previousAttempt !== null &&
+      previousAttempt.signature === signature &&
+      now - previousAttempt.timestamp <
+        RECOVERABLE_MODULE_ERROR_RELOAD_WINDOW_MS
+    ) {
+      return;
+    }
+
+    writeRecoverableModuleErrorAttempt({ signature, timestamp: now });
+    window.setTimeout(() => {
+      window.location.reload();
+    }, 150);
+  }, [message, shouldAutoRecover]);
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 text-foreground sm:px-6">
@@ -75,13 +110,25 @@ function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
         <h1 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           Something went wrong.
         </h1>
-        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{message}</p>
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+          {message}
+        </p>
+        {shouldAutoRecover ? (
+          <p className="mt-2 text-xs text-muted-foreground/80">
+            Attempting automatic recovery from a transient dev module reload
+            issue.
+          </p>
+        ) : null}
 
         <div className="mt-5 flex flex-wrap gap-2">
           <Button size="sm" onClick={() => reset()}>
             Try again
           </Button>
-          <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => window.location.reload()}
+          >
             Reload app
           </Button>
         </div>
@@ -97,6 +144,64 @@ function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
         </details>
       </section>
     </div>
+  );
+}
+
+function isRecoverableModuleError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes("failed to fetch dynamically imported module") ||
+    message.includes("importing a module script failed") ||
+    message.includes("error loading dynamically imported module")
+  );
+}
+
+function readRecoverableModuleErrorAttempt(): {
+  signature: string;
+  timestamp: number;
+} | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  const raw = window.sessionStorage.getItem(
+    RECOVERABLE_MODULE_ERROR_STORAGE_KEY,
+  );
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as {
+      signature?: unknown;
+      timestamp?: unknown;
+    };
+    if (
+      typeof parsed.signature !== "string" ||
+      typeof parsed.timestamp !== "number"
+    ) {
+      return null;
+    }
+    return {
+      signature: parsed.signature,
+      timestamp: parsed.timestamp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeRecoverableModuleErrorAttempt(input: {
+  signature: string;
+  timestamp: number;
+}): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  window.sessionStorage.setItem(
+    RECOVERABLE_MODULE_ERROR_STORAGE_KEY,
+    JSON.stringify(input),
   );
 }
 
@@ -136,7 +241,9 @@ function EventRouter() {
   );
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
   const pathnameRef = useRef(pathname);
   const lastConfigIssuesSignatureRef = useRef<string | null>(null);
   const handledBootstrapThreadIdRef = useRef<string | null>(null);
@@ -192,7 +299,10 @@ function EventRouter() {
         return;
       }
       latestSequence = event.sequence;
-      if (event.type === "thread.turn-diff-completed" || event.type === "thread.reverted") {
+      if (
+        event.type === "thread.turn-diff-completed" ||
+        event.type === "thread.reverted"
+      ) {
         void queryClient.invalidateQueries({ queryKey: providerQueryKeys.all });
       }
       void syncSnapshot();
@@ -243,8 +353,12 @@ function EventRouter() {
       }
       lastConfigIssuesSignatureRef.current = signature;
 
-      void queryClient.invalidateQueries({ queryKey: serverQueryKeys.config() });
-      const issue = payload.issues.find((entry) => entry.kind.startsWith("keybindings."));
+      void queryClient.invalidateQueries({
+        queryKey: serverQueryKeys.config(),
+      });
+      const issue = payload.issues.find((entry) =>
+        entry.kind.startsWith("keybindings."),
+      );
       if (!issue) {
         toastManager.add({
           type: "success",
@@ -264,14 +378,19 @@ function EventRouter() {
             void queryClient
               .ensureQueryData(serverConfigQueryOptions())
               .then((config) =>
-                api.shell.openInEditor(config.keybindingsConfigPath, preferredTerminalEditor()),
+                api.shell.openInEditor(
+                  config.keybindingsConfigPath,
+                  preferredTerminalEditor(),
+                ),
               )
               .catch((error) => {
                 toastManager.add({
                   type: "error",
                   title: "Unable to open keybindings file",
                   description:
-                    error instanceof Error ? error.message : "Unknown error opening file.",
+                    error instanceof Error
+                      ? error.message
+                      : "Unknown error opening file.",
                 });
               });
           },

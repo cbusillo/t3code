@@ -60,22 +60,26 @@ The main current process launch assumption is in
 Important current behavior:
 
 - `provider` is hardcoded as `"codex"` in multiple places
-- the binary defaults to `codex`
-- the process is spawned as `codex app-server`
+- the provider wiring is still Codex-named, but the default app-server
+  binary target is `code`
+- the process is spawned as `<resolved binary> app-server`, which currently
+  means `code app-server` by default
 - `CODEX_HOME` is optionally injected from provider options
 - default models are Codex-first (`gpt-5.3-codex`, `gpt-5.3-codex-spark`)
 
 Use this to locate the first edit surface quickly:
 
 ```bash
-rg -n "codex app-server|codexBinaryPath|CODEX_HOME|gpt-5.3-codex|provider: \"codex\"" apps/server/src/codexAppServerManager.ts
+rg -n "app-server|codexBinaryPath|CODEX_HOME|gpt-5.3-codex|provider:\
+  \"codex\"" \
+  apps/server/src/codexAppServerManager.ts
 ```
 
 ## First Engineering Sequence
 
-1. Confirm the repo still runs in the current Codex-first mode.
-2. Identify the smallest change that swaps the launched binary from `codex` to
-   `code`.
+1. Confirm the repo still launches stock Every Code through the `code` binary.
+2. Verify the current launch, resume, and UI hydration paths still work after
+   each integration change.
 3. Keep naming churn minimal on the first pass; proving the workflow matters
    more than renaming every provider label.
 4. Attempt a real session start and resume flow.
