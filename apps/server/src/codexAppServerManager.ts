@@ -33,6 +33,7 @@ import {
   isCodexCliVersionSupported,
   parseCodexCliVersion,
 } from "./provider/codexCliVersion";
+import { runProcess } from "./processRunner";
 
 type PendingRequestKey = string;
 
@@ -605,49 +606,48 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       : Effect.runPromise;
   }
 
-  assertSupportedCodexCliVersion(input: {
+  async assertSupportedCodexCliVersion(input: {
     readonly binaryPath: string;
     readonly cwd: string;
     readonly homePath?: string;
-  }): void {
+  }): Promise<void> {
     if (codexCwdIsInvalid(input.cwd)) {
       throw new Error(
         `Cannot start Codex CLI with non-existent working directory: ${input.cwd}.`,
       );
     }
 
-    const result = spawnSync(input.binaryPath, ["--version"], {
-      cwd: input.cwd,
-      env: {
-        ...process.env,
-        ...(input.homePath ? { CODEX_HOME: input.homePath } : {}),
-      },
-      encoding: "utf8",
-      shell: process.platform === "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: CODEX_VERSION_CHECK_TIMEOUT_MS,
-      maxBuffer: 1024 * 1024,
-    });
-
-    if (result.error) {
-      const spawnError = result.error as NodeJS.ErrnoException;
-      if (spawnError.code === "ENOENT") {
+    let result: Awaited<ReturnType<typeof runProcess>>;
+    try {
+      result = await runProcess(input.binaryPath, ["--version"], {
+        cwd: input.cwd,
+        env: {
+          ...process.env,
+          ...(input.homePath ? { CODEX_HOME: input.homePath } : {}),
+        },
+        timeoutMs: CODEX_VERSION_CHECK_TIMEOUT_MS,
+        maxBufferBytes: 1024 * 1024,
+      });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (message === `Command not found: ${input.binaryPath}`) {
         throw new Error(
           `Codex CLI (${input.binaryPath}) is not installed or not executable.`,
+          { cause },
         );
       }
-      throw new Error(
-        `Failed to execute Codex CLI version check: ${result.error.message || String(result.error)}`,
-      );
+      throw new Error(`Failed to execute Codex CLI version check: ${message}`, {
+        cause,
+      });
     }
 
     const stdout = result.stdout ?? "";
     const stderr = result.stderr ?? "";
-    if (result.status !== 0) {
+    if (result.code !== 0) {
       const detail =
         stderr.trim() ||
         stdout.trim() ||
-        `Command exited with code ${result.status}.`;
+        `Command exited with code ${result.code}.`;
       throw new Error(`Codex CLI version check failed. ${detail}`);
     }
 
@@ -683,7 +683,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const protocolVariant = resolveCodexProtocolVariant(codexBinaryPath);
       const codexHomePath = codexOptions.homePath;
       if (protocolVariant !== "code-legacy") {
-        this.assertSupportedCodexCliVersion({
+        await this.assertSupportedCodexCliVersion({
           binaryPath: codexBinaryPath,
           cwd: resolvedCwd,
           ...(codexHomePath ? { homePath: codexHomePath } : {}),

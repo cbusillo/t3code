@@ -368,7 +368,7 @@ describe("startSession", () => {
 
     const versionCheck = vi
       .spyOn(manager, "assertSupportedCodexCliVersion")
-      .mockImplementation(() => {
+      .mockImplementation(async () => {
         throw new Error(
           "Codex CLI v0.36.0 is too old for T3 Code. Upgrade to v0.37.0 or newer and restart T3 Code.",
         );
@@ -406,24 +406,24 @@ describe("startSession", () => {
 });
 
 describe("assertSupportedCodexCliVersion", () => {
-  it("returns a clear error when the session cwd does not exist", () => {
+  it("returns a clear error when the session cwd does not exist", async () => {
     const manager = new CodexAppServerManager();
     const invalidCwd = path.join(
       os.tmpdir(),
       `codex-version-check-missing-${randomUUID()}`,
     );
 
-    expect(() =>
+    await expect(
       manager.assertSupportedCodexCliVersion({
         binaryPath: process.execPath,
         cwd: invalidCwd,
       }),
-    ).toThrow(
+    ).rejects.toThrow(
       `Cannot start Codex CLI with non-existent working directory: ${invalidCwd}.`,
     );
   });
 
-  it("still reports missing binaries as not installed", () => {
+  it("still reports missing binaries as not installed", async () => {
     const manager = new CodexAppServerManager();
     const validCwd = mkdtempSync(
       path.join(os.tmpdir(), "codex-version-check-"),
@@ -434,12 +434,12 @@ describe("assertSupportedCodexCliVersion", () => {
     );
 
     try {
-      expect(() =>
+      await expect(
         manager.assertSupportedCodexCliVersion({
           binaryPath: missingBinaryPath,
           cwd: validCwd,
         }),
-      ).toThrow(
+      ).rejects.toThrow(
         `Codex CLI (${missingBinaryPath}) is not installed or not executable.`,
       );
     } finally {
