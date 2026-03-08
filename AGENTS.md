@@ -45,6 +45,10 @@ Docs:
 
 - Codex App Server docs: https://developers.openai.com/codex/sdk/#app-server
 
+## Browser Harness Note
+
+- When using the Code browser harness against local T3 Code dev servers, do not use `127.0.0.1` or `localhost`. The harness cannot reliably reach loopback on this machine; always use the machine's local public/LAN IP instead.
+
 ## Reference Repos
 
 - Open-source Codex repo: https://github.com/openai/codex

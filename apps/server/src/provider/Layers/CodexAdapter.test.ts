@@ -451,6 +451,47 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
       }),
   );
 
+  it.effect(
+    "maps legacy Codex turn_aborted notifications to canonical turn.aborted events",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CodexAdapter;
+        const firstEventFiber = yield* Stream.runHead(
+          adapter.streamEvents,
+        ).pipe(Effect.forkChild);
+
+        lifecycleManager.emit("event", {
+          id: asEventId("evt-codex-turn-aborted"),
+          kind: "notification",
+          provider: "codex",
+          threadId: asThreadId("thread-1"),
+          createdAt: new Date().toISOString(),
+          method: "codex/event/turn_aborted",
+          turnId: asTurnId("turn-legacy-aborted"),
+          payload: {
+            id: "turn-legacy-aborted",
+            msg: {
+              type: "turn_aborted",
+              reason: "interrupted",
+            },
+          },
+        } satisfies ProviderEvent);
+
+        const firstEvent = yield* Fiber.join(firstEventFiber);
+
+        assert.equal(firstEvent._tag, "Some");
+        if (firstEvent._tag !== "Some") {
+          return;
+        }
+        assert.equal(firstEvent.value.type, "turn.aborted");
+        if (firstEvent.value.type !== "turn.aborted") {
+          return;
+        }
+        assert.equal(firstEvent.value.turnId, "turn-legacy-aborted");
+        assert.equal(firstEvent.value.payload.reason, "interrupted");
+      }),
+  );
+
   it.effect("preserves request type when mapping serverRequest/resolved", () =>
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;
@@ -803,6 +844,45 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
         if (events[4]?.type === "turn.proposed.completed") {
           assert.equal(events[4].turnId, "turn-structured-1");
           assert.equal(events[4].payload.planMarkdown, "# Ship it");
+        }
+      }),
+  );
+
+  it.effect(
+    "maps legacy Codex agent message delta chunks into assistant content deltas",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CodexAdapter;
+        const eventsFiber = yield* Stream.runCollect(
+          Stream.take(adapter.streamEvents, 1),
+        ).pipe(Effect.forkChild);
+
+        lifecycleManager.emit("event", {
+          id: asEventId("evt-codex-agent-message-delta"),
+          kind: "notification",
+          provider: "codex",
+          threadId: asThreadId("thread-1"),
+          createdAt: new Date().toISOString(),
+          method: "codex/event/agent_message_delta",
+          payload: {
+            id: "turn-legacy-stream-1",
+            msg: {
+              type: "agent_message_delta",
+              turn_id: "turn-legacy-stream-1",
+              item_id: "msg-legacy-stream-1",
+              delta: "chunk-1",
+            },
+          },
+        } satisfies ProviderEvent);
+
+        const events = Array.from(yield* Fiber.join(eventsFiber));
+
+        assert.equal(events[0]?.type, "content.delta");
+        if (events[0]?.type === "content.delta") {
+          assert.equal(events[0].turnId, "turn-legacy-stream-1");
+          assert.equal(events[0].itemId, "msg-legacy-stream-1");
+          assert.equal(events[0].payload.streamKind, "assistant_text");
+          assert.equal(events[0].payload.delta, "chunk-1");
         }
       }),
   );

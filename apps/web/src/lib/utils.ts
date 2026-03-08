@@ -14,10 +14,31 @@ export function isWindowsPlatform(platform: string): boolean {
   return /^win(dows)?/i.test(platform);
 }
 
-export const newCommandId = (): CommandId => CommandId.makeUnsafe(crypto.randomUUID());
+function randomUuidChunk(): string {
+  return Math.floor(Math.random() * 0x1_0000)
+    .toString(16)
+    .padStart(4, "0");
+}
 
-export const newProjectId = (): ProjectId => ProjectId.makeUnsafe(crypto.randomUUID());
+export function randomUuid(): string {
+  const nativeRandomUuid = globalThis.crypto?.randomUUID;
+  if (typeof nativeRandomUuid === "function") {
+    return nativeRandomUuid.call(globalThis.crypto);
+  }
 
-export const newThreadId = (): ThreadId => ThreadId.makeUnsafe(crypto.randomUUID());
+  return [
+    `${Date.now().toString(16)}${randomUuidChunk()}`,
+    randomUuidChunk(),
+    `4${randomUuidChunk().slice(1)}`,
+    `${((Math.random() * 4) | 8).toString(16)}${randomUuidChunk().slice(1)}`,
+    `${randomUuidChunk()}${randomUuidChunk()}${randomUuidChunk()}`,
+  ].join("-");
+}
 
-export const newMessageId = (): MessageId => MessageId.makeUnsafe(crypto.randomUUID());
+export const newCommandId = (): CommandId => CommandId.makeUnsafe(randomUuid());
+
+export const newProjectId = (): ProjectId => ProjectId.makeUnsafe(randomUuid());
+
+export const newThreadId = (): ThreadId => ThreadId.makeUnsafe(randomUuid());
+
+export const newMessageId = (): MessageId => MessageId.makeUnsafe(randomUuid());

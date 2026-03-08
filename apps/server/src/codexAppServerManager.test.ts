@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ApprovalRequestId, ThreadId } from "@t3tools/contracts";
@@ -15,6 +15,7 @@ import {
   normalizeCodexModelSlug,
   readCodexAccountSnapshot,
   resolveCodexAppServerBinaryPath,
+  resolveLegacyRolloutPath,
   resolveCodexModelForAccount,
 } from "./codexAppServerManager";
 
@@ -966,6 +967,31 @@ describe("thread checkpoint control", () => {
 });
 
 describe("legacy resume hydration", () => {
+  it("resolves legacy sessions roots to the concrete rollout file", () => {
+    const rolloutRoot = mkdtempSync(
+      path.join(os.tmpdir(), "code-sessions-root-"),
+    );
+    const rolloutDir = path.join(rolloutRoot, "2026", "03", "08");
+    const rolloutPath = path.join(
+      rolloutDir,
+      "rollout-2026-03-08T01-18-38-conversation_1.jsonl",
+    );
+
+    try {
+      mkdirSync(rolloutDir, { recursive: true });
+      writeFileSync(rolloutPath, "{}\n", { encoding: "utf8", flag: "wx" });
+
+      expect(
+        resolveLegacyRolloutPath({
+          rolloutPath: rolloutRoot,
+          threadId: "conversation_1",
+        }),
+      ).toBe(rolloutPath);
+    } finally {
+      rmSync(rolloutRoot, { recursive: true, force: true });
+    }
+  });
+
   it("rebuilds legacy turns from rollout jsonl records", () => {
     const manager = new CodexAppServerManager();
     const rolloutDir = mkdtempSync(path.join(os.tmpdir(), "code-rollout-"));
@@ -1067,12 +1093,18 @@ describe("legacy resume hydration", () => {
 
   it("preserves rolloutPath when legacy thread startup notifications arrive", () => {
     const manager = new CodexAppServerManager();
+    const rolloutDir = mkdtempSync(
+      path.join(os.tmpdir(), "code-rollout-preserve-"),
+    );
+    const rolloutPath = path.join(rolloutDir, "rollout.jsonl");
     const emitEvent = vi
       .spyOn(
         manager as unknown as { emitEvent: (...args: unknown[]) => void },
         "emitEvent",
       )
       .mockImplementation(() => {});
+
+    writeFileSync(rolloutPath, "{}\n", "utf8");
 
     const context = {
       session: {
@@ -1082,7 +1114,7 @@ describe("legacy resume hydration", () => {
         runtimeMode: "approval-required",
         resumeCursor: {
           threadId: "conversation_1",
-          rolloutPath: "/tmp/original-rollout.jsonl",
+          rolloutPath,
         },
         createdAt: "2026-03-07T19:00:00.000Z",
         updatedAt: "2026-03-07T19:00:00.000Z",
@@ -1095,7 +1127,7 @@ describe("legacy resume hydration", () => {
       pending: new Map(),
       pendingApprovals: new Map(),
       pendingUserInputs: new Map(),
-      legacyRolloutPath: "/tmp/original-rollout.jsonl",
+      legacyRolloutPath: rolloutPath,
       legacySubscriptionId: undefined,
       legacyTurns: [],
       pendingLegacyTurnStart: undefined,
@@ -1122,8 +1154,177 @@ describe("legacy resume hydration", () => {
 
       expect(context.session.resumeCursor).toEqual({
         threadId: "conversation_2",
-        rolloutPath: "/tmp/original-rollout.jsonl",
+        rolloutPath,
       });
+    } finally {
+      emitEvent.mockRestore();
+      rmSync(rolloutDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the resolved rollout file when resuming a legacy conversation", async () => {
+    const manager = new CodexAppServerManager();
+    const rolloutRoot = mkdtempSync(
+      path.join(os.tmpdir(), "code-resume-root-"),
+    );
+    const rolloutDir = path.join(rolloutRoot, "2026", "03", "08");
+    const rolloutPath = path.join(
+      rolloutDir,
+      "rollout-2026-03-08T01-18-38-conversation_1.jsonl",
+    );
+
+    mkdirSync(rolloutDir, { recursive: true });
+    writeFileSync(rolloutPath, "{}\n", { encoding: "utf8", flag: "wx" });
+
+    const context = {
+      session: {
+        provider: "codex",
+        status: "ready",
+        threadId: asThreadId("thread_1"),
+        runtimeMode: "full-access",
+        resumeCursor: {
+          threadId: "conversation_1",
+          rolloutPath: rolloutRoot,
+        },
+        createdAt: "2026-03-07T19:00:00.000Z",
+        updatedAt: "2026-03-07T19:00:00.000Z",
+      },
+      account: {
+        type: "unknown",
+        planType: null,
+        sparkEnabled: true,
+      },
+      protocolVariant: "code-legacy",
+      child: undefined,
+      output: undefined,
+      pending: new Map(),
+      pendingApprovals: new Map(),
+      pendingUserInputs: new Map(),
+      legacyRolloutPath: undefined,
+      legacySubscriptionId: undefined,
+      legacyTurns: [],
+      pendingLegacyTurnStart: undefined,
+      nextRequestId: 1,
+      stopping: false,
+    };
+
+    const sendRequest = vi
+      .spyOn(
+        manager as unknown as {
+          sendRequest: (...args: unknown[]) => Promise<unknown>;
+        },
+        "sendRequest",
+      )
+      .mockImplementation(async (_sessionContext, method, params) => {
+        if (method === "resumeConversation") {
+          expect(params).toMatchObject({ path: rolloutPath });
+          return { conversationId: "conversation_2", initialMessages: [] };
+        }
+        if (method === "addConversationListener") {
+          return { subscriptionId: "sub_1" };
+        }
+        throw new Error(`Unexpected request: ${String(method)}`);
+      });
+
+    try {
+      const result = await (
+        manager as unknown as {
+          startLegacyConversation: (
+            sessionContext: typeof context,
+            input: {
+              cwd: string;
+              model?: string;
+              resumeCursor?: unknown;
+              runtimeMode: "full-access";
+            },
+          ) => Promise<{
+            threadId: string;
+            method: "newConversation" | "resumeConversation";
+            rolloutPath: string;
+          }>;
+        }
+      ).startLegacyConversation(context, {
+        cwd: process.cwd(),
+        resumeCursor: context.session.resumeCursor,
+        runtimeMode: "full-access",
+      });
+
+      expect(result).toEqual({
+        threadId: "conversation_2",
+        method: "resumeConversation",
+        rolloutPath,
+      });
+    } finally {
+      sendRequest.mockRestore();
+      rmSync(rolloutRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("captures text deltas from legacy codex agent message notifications", () => {
+    const manager = new CodexAppServerManager();
+    const context = {
+      session: {
+        provider: "codex",
+        status: "running",
+        threadId: asThreadId("thread_legacy"),
+        runtimeMode: "full-access",
+        model: "gpt-5.4",
+        resumeCursor: { threadId: "conversation_1" },
+        createdAt: "2026-02-10T00:00:00.000Z",
+        updatedAt: "2026-02-10T00:00:00.000Z",
+      },
+      account: {
+        type: "unknown",
+        planType: null,
+        sparkEnabled: true,
+      },
+      protocolVariant: "code-legacy",
+      child: undefined,
+      input: undefined,
+      output: { close: () => undefined },
+      pending: new Map(),
+      pendingApprovals: new Map(),
+      pendingUserInputs: new Map(),
+      legacyTurns: [],
+      pendingLegacyTurnStart: undefined,
+      nextRequestId: 1,
+      stopping: false,
+    } as unknown as Parameters<(typeof manager)["handleServerNotification"]>[0];
+
+    const emitEvent = vi
+      .spyOn(
+        manager as unknown as { emitEvent: (...args: unknown[]) => void },
+        "emitEvent",
+      )
+      .mockImplementation(() => {});
+
+    try {
+      (
+        manager as unknown as {
+          handleServerNotification: (
+            sessionContext: typeof context,
+            notification: { method: string; params?: unknown },
+          ) => void;
+        }
+      ).handleServerNotification(context, {
+        method: "codex/event/agent_message_delta",
+        params: {
+          id: "turn_legacy_1",
+          msg: {
+            type: "agent_message_delta",
+            turn_id: "turn_legacy_1",
+            item_id: "msg_legacy_1",
+            delta: "chunk-1",
+          },
+        },
+      });
+
+      expect(emitEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "codex/event/agent_message_delta",
+          textDelta: "chunk-1",
+        }),
+      );
     } finally {
       emitEvent.mockRestore();
     }

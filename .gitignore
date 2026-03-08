@@ -16,3 +16,8 @@ release/
 apps/web/.playwright
 apps/web/playwright-report
 apps/web/src/components/__screenshots__
+.code/
+.tmp/
+.idea/
+.t3-dev-state/
+apps/desktop/.t3-desktop-state/

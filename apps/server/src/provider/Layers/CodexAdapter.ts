@@ -420,6 +420,7 @@ function contentStreamKindFromMethod(
   | "file_change_output" {
   switch (method) {
     case "item/agentMessage/delta":
+    case "codex/event/agent_message_delta":
       return "assistant_text";
     case "item/reasoning/textDelta":
       return "reasoning_text";
@@ -833,13 +834,17 @@ function mapToRuntimeEvents(
     ];
   }
 
-  if (event.method === "turn/aborted") {
+  if (
+    event.method === "turn/aborted" ||
+    event.method === "codex/event/turn_aborted"
+  ) {
+    const legacyReason = asString(asObject(payload?.msg)?.reason);
     return [
       {
         ...runtimeEventBase(event, canonicalThreadId),
         type: "turn.aborted",
         payload: {
-          reason: event.message ?? "Turn aborted",
+          reason: legacyReason ?? event.message ?? "Turn aborted",
         },
       },
     ];
@@ -956,13 +961,20 @@ function mapToRuntimeEvents(
 
   if (
     event.method === "item/agentMessage/delta" ||
+    event.method === "codex/event/agent_message_delta" ||
     event.method === "item/commandExecution/outputDelta" ||
     event.method === "item/fileChange/outputDelta" ||
     event.method === "item/reasoning/summaryTextDelta" ||
     event.method === "item/reasoning/textDelta"
   ) {
+    const msg = codexEventMessage(payload);
+    const deltaEventBase = event.method.startsWith("codex/event/")
+      ? codexEventBase(event, canonicalThreadId)
+      : runtimeEventBase(event, canonicalThreadId);
     const delta =
       event.textDelta ??
+      asString(msg?.delta) ??
+      asString(msg?.text) ??
       asString(payload?.delta) ??
       asString(payload?.text) ??
       asString(asObject(payload?.content)?.text);
@@ -971,7 +983,7 @@ function mapToRuntimeEvents(
     }
     return [
       {
-        ...runtimeEventBase(event, canonicalThreadId),
+        ...deltaEventBase,
         type: "content.delta",
         payload: {
           streamKind: contentStreamKindFromMethod(event.method),
@@ -979,8 +991,14 @@ function mapToRuntimeEvents(
           ...(typeof payload?.contentIndex === "number"
             ? { contentIndex: payload.contentIndex }
             : {}),
+          ...(typeof msg?.content_index === "number"
+            ? { contentIndex: msg.content_index }
+            : {}),
           ...(typeof payload?.summaryIndex === "number"
             ? { summaryIndex: payload.summaryIndex }
+            : {}),
+          ...(typeof msg?.summary_index === "number"
+            ? { summaryIndex: msg.summary_index }
             : {}),
         },
       },

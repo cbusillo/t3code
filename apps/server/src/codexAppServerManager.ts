@@ -5,8 +5,8 @@ import {
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import readline from "node:readline";
 
 import {
@@ -886,15 +886,20 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         providerThreadId = threadIdRaw;
       }
 
+      const resolvedRolloutPath = resolveLegacyRolloutPath({
+        rolloutPath,
+        threadId: providerThreadId,
+      });
+
       this.updateSession(context, {
         status: "ready",
         resumeCursor: {
           threadId: providerThreadId,
-          ...(rolloutPath ? { rolloutPath } : {}),
+          ...(resolvedRolloutPath ? { rolloutPath: resolvedRolloutPath } : {}),
         },
       });
-      if (rolloutPath) {
-        context.legacyRolloutPath = rolloutPath;
+      if (resolvedRolloutPath) {
+        context.legacyRolloutPath = resolvedRolloutPath;
       }
       this.emitLifecycleEvent(
         context,
@@ -1194,7 +1199,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     method: "newConversation" | "resumeConversation";
     rolloutPath: string;
   }> {
-    const rolloutPath = readResumeCursorRolloutPath(input.resumeCursor);
+    const resumeThreadId = readResumeCursorThreadId(input.resumeCursor);
+    const rolloutPath = resolveLegacyRolloutPath({
+      rolloutPath: readResumeCursorRolloutPath(input.resumeCursor),
+      threadId: resumeThreadId,
+    });
     if (rolloutPath) {
       const response = await this.sendRequest(context, "resumeConversation", {
         path: rolloutPath,
@@ -1233,7 +1242,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     });
     const responseRecord = this.readObject(response);
     const threadId = this.readString(responseRecord, "conversationId");
-    const nextRolloutPath = this.readString(responseRecord, "rolloutPath");
+    const nextRolloutPath = resolveLegacyRolloutPath({
+      rolloutPath: this.readString(responseRecord, "rolloutPath"),
+      threadId,
+    });
     if (!threadId || !nextRolloutPath) {
       throw new Error(
         "newConversation response did not include both conversation id and rollout path.",
@@ -1388,8 +1400,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context: CodexSessionContext,
     rolloutPath: string,
   ): LegacyTurnSnapshot[] {
+    const resolvedRolloutPath =
+      resolveLegacyRolloutPath({
+        rolloutPath,
+        threadId: readResumeCursorThreadId(context.session.resumeCursor),
+      }) ?? rolloutPath;
     try {
-      const items = readFileSync(rolloutPath, "utf8")
+      const items = readFileSync(resolvedRolloutPath, "utf8")
         .split(/\r?\n/g)
         .filter((line) => line.trim().length > 0)
         .map((line) => JSON.parse(line) as unknown)
@@ -1431,10 +1448,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         resumeCursor: context.session.resumeCursor,
       }) ??
       context.session.threadId;
-    const nextRolloutPath =
-      updates.rolloutPath?.trim() ||
-      readResumeCursorRolloutPath(context.session.resumeCursor) ||
-      context.legacyRolloutPath;
+    const nextRolloutPath = resolveLegacyRolloutPath({
+      rolloutPath:
+        updates.rolloutPath?.trim() ||
+        readResumeCursorRolloutPath(context.session.resumeCursor) ||
+        context.legacyRolloutPath,
+      threadId: nextThreadId,
+    });
 
     this.updateSession(context, {
       resumeCursor: {
@@ -1710,12 +1730,16 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context: CodexSessionContext,
     notification: JsonRpcNotification,
   ): void {
+    const params = this.readObject(notification.params);
     const route = this.readRouteFields(notification.params);
     const legacyTurnId = this.trackLegacyNotification(context, notification);
+    const legacyMsg = this.readObject(params, "msg");
     const textDelta =
       notification.method === "item/agentMessage/delta"
         ? this.readString(notification.params, "delta")
-        : undefined;
+        : notification.method === "codex/event/agent_message_delta"
+          ? this.readString(legacyMsg, "delta")
+          : undefined;
 
     this.emitEvent({
       id: EventId.makeUnsafe(randomUUID()),
@@ -2258,6 +2282,79 @@ function readResumeCursorRolloutPath(
   return typeof rawRolloutPath === "string" && rawRolloutPath.trim().length > 0
     ? rawRolloutPath
     : undefined;
+}
+
+export function resolveLegacyRolloutPath(input: {
+  rolloutPath: string | undefined;
+  threadId: string | undefined;
+}): string | undefined {
+  const rolloutPath = input.rolloutPath?.trim();
+  if (!rolloutPath) {
+    return undefined;
+  }
+
+  try {
+    const rolloutPathStats = statSync(rolloutPath);
+    if (rolloutPathStats.isFile()) {
+      return rolloutPath;
+    }
+    if (!rolloutPathStats.isDirectory()) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+
+  const threadId = normalizeProviderThreadId(input.threadId);
+  if (!threadId) {
+    return undefined;
+  }
+
+  const pendingDirectories = [rolloutPath];
+  let latestMatch: string | undefined;
+  while (pendingDirectories.length > 0) {
+    const directory = pendingDirectories.pop();
+    if (!directory) {
+      continue;
+    }
+
+    let directoryEntries: Array<{
+      name: string;
+      isDirectory: () => boolean;
+      isFile: () => boolean;
+    }>;
+    try {
+      directoryEntries = readdirSync(directory, {
+        withFileTypes: true,
+      }) as typeof directoryEntries;
+    } catch {
+      continue;
+    }
+
+    for (const entry of directoryEntries) {
+      const entryName = String(entry.name);
+      if (entryName.startsWith(".")) {
+        continue;
+      }
+
+      const entryPath = join(directory, entryName);
+      if (entry.isDirectory()) {
+        pendingDirectories.push(entryPath);
+        continue;
+      }
+
+      if (
+        entry.isFile() &&
+        entryName.endsWith(".jsonl") &&
+        entryName.includes(threadId) &&
+        (latestMatch === undefined || entryPath > latestMatch)
+      ) {
+        latestMatch = entryPath;
+      }
+    }
+  }
+
+  return latestMatch;
 }
 
 function readResumeThreadId(

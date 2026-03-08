@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getAppModelOptions,
@@ -8,6 +8,79 @@ import {
   shouldShowFastTierIcon,
   resolveAppModelSelection,
 } from "./appSettings";
+
+const localStorageState = new Map<string, string>();
+
+const localStorageMock = {
+  getItem(key: string) {
+    return localStorageState.get(key) ?? null;
+  },
+  setItem(key: string, value: string) {
+    localStorageState.set(key, value);
+  },
+  removeItem(key: string) {
+    localStorageState.delete(key);
+  },
+  clear() {
+    localStorageState.clear();
+  },
+};
+
+beforeEach(() => {
+  localStorageMock.clear();
+  vi.stubGlobal("window", {
+    localStorage: localStorageMock,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  });
+  vi.stubGlobal("localStorage", localStorageMock);
+});
+
+async function importAppSettingsModule() {
+  vi.resetModules();
+  return import("./appSettings");
+}
+
+describe("getAppSettingsSnapshot", () => {
+  it("enables assistant streaming by default", async () => {
+    const { getAppSettingsSnapshot } = await importAppSettingsModule();
+
+    expect(getAppSettingsSnapshot().enableAssistantStreaming).toBe(true);
+  });
+
+  it("migrates legacy persisted settings to assistant streaming enabled", async () => {
+    const { getAppSettingsSnapshot } = await importAppSettingsModule();
+
+    localStorage.setItem(
+      "t3code:app-settings:v1",
+      JSON.stringify({
+        enableAssistantStreaming: false,
+        confirmThreadDelete: false,
+      }),
+    );
+
+    expect(getAppSettingsSnapshot()).toMatchObject({
+      enableAssistantStreaming: true,
+      confirmThreadDelete: false,
+    });
+    expect(localStorage.getItem("t3code:app-settings:v1")).toBeNull();
+    expect(localStorage.getItem("t3code:app-settings:v2")).not.toBeNull();
+  });
+
+  it("preserves explicit current-version assistant streaming settings", async () => {
+    const { getAppSettingsSnapshot } = await importAppSettingsModule();
+
+    localStorage.setItem(
+      "t3code:app-settings:v2",
+      JSON.stringify({
+        enableAssistantStreaming: false,
+        assistantStreamingSettingsVersion: 2,
+      }),
+    );
+
+    expect(getAppSettingsSnapshot().enableAssistantStreaming).toBe(false);
+  });
+});
 
 describe("normalizeCustomModelSlugs", () => {
   it("normalizes aliases, removes built-ins, and deduplicates values", () => {
@@ -51,9 +124,9 @@ describe("getAppModelOptions", () => {
 
 describe("resolveAppModelSelection", () => {
   it("preserves saved custom model slugs instead of falling back to the default", () => {
-    expect(resolveAppModelSelection("codex", ["galapagos-alpha"], "galapagos-alpha")).toBe(
-      "galapagos-alpha",
-    );
+    expect(
+      resolveAppModelSelection("codex", ["galapagos-alpha"], "galapagos-alpha"),
+    ).toBe("galapagos-alpha");
   });
 
   it("falls back to the provider default when no model is selected", () => {
@@ -70,7 +143,9 @@ describe("getSlashModelOptions", () => {
       "gpt-5.3-codex",
     );
 
-    expect(options.some((option) => option.slug === "custom/internal-model")).toBe(true);
+    expect(
+      options.some((option) => option.slug === "custom/internal-model"),
+    ).toBe(true);
   });
 
   it("filters slash-model suggestions across built-in and custom model names", () => {
@@ -81,7 +156,9 @@ describe("getSlashModelOptions", () => {
       "gpt-5.3-codex",
     );
 
-    expect(options.map((option) => option.slug)).toEqual(["openai/gpt-oss-120b"]);
+    expect(options.map((option) => option.slug)).toEqual([
+      "openai/gpt-oss-120b",
+    ]);
   });
 });
 

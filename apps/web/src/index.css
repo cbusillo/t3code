@@ -269,7 +269,7 @@ label:has(> select#reasoning-effort) select {
 }
 
 .chat-markdown ol {
-  padding-left: 1.25rem;
+  padding-left: 1.6rem;
   list-style-type: decimal;
 }
 
@@ -289,8 +289,17 @@ label:has(> select#reasoning-effort) select {
   list-style-type: lower-roman;
 }
 
+.chat-markdown li {
+  padding-inline-start: 0.28rem;
+}
+
 .chat-markdown li + li {
   margin-top: 0.25rem;
+}
+
+.chat-markdown li::marker {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
 }
 
 .chat-markdown a {

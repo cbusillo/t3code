@@ -2092,6 +2092,116 @@ it.effect(
     }).pipe(Effect.provide(makeProjectionPipelineTestLayer(process.cwd()))),
 );
 
+it.effect(
+  "reconciles stale running turns as errors when the session errors without an active turn",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.makeUnsafe("thread-error-reconcile");
+      const turnId = TurnId.makeUnsafe("turn-error-reconcile");
+      const messageId = MessageId.makeUnsafe("message-error-reconcile");
+      const requestedAt = "2026-02-26T15:30:00.000Z";
+      const runningAt = "2026-02-26T15:30:01.000Z";
+      const erroredAt = "2026-02-26T15:30:06.000Z";
+
+      const eventStore = yield* OrchestrationEventStore;
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* eventStore.append({
+        type: "thread.turn-start-requested",
+        eventId: EventId.makeUnsafe("evt-error-reconcile-1"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: requestedAt,
+        commandId: CommandId.makeUnsafe("cmd-error-reconcile-1"),
+        causationEventId: null,
+        correlationId: CorrelationId.makeUnsafe("cmd-error-reconcile-1"),
+        metadata: {},
+        payload: {
+          threadId,
+          messageId,
+          runtimeMode: "full-access",
+          createdAt: requestedAt,
+        },
+      });
+
+      yield* eventStore.append({
+        type: "thread.session-set",
+        eventId: EventId.makeUnsafe("evt-error-reconcile-2"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: runningAt,
+        commandId: CommandId.makeUnsafe("cmd-error-reconcile-2"),
+        causationEventId: null,
+        correlationId: CorrelationId.makeUnsafe("cmd-error-reconcile-2"),
+        metadata: {},
+        payload: {
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: turnId,
+            lastError: null,
+            updatedAt: runningAt,
+          },
+        },
+      });
+
+      yield* eventStore.append({
+        type: "thread.session-set",
+        eventId: EventId.makeUnsafe("evt-error-reconcile-3"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: erroredAt,
+        commandId: CommandId.makeUnsafe("cmd-error-reconcile-3"),
+        causationEventId: null,
+        correlationId: CorrelationId.makeUnsafe("cmd-error-reconcile-3"),
+        metadata: {},
+        payload: {
+          threadId,
+          session: {
+            threadId,
+            status: "error",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "runtime exploded",
+            updatedAt: erroredAt,
+          },
+        },
+      });
+
+      yield* projectionPipeline.bootstrap;
+
+      const turnRows = yield* sql<{
+        readonly turnId: string;
+        readonly state: string;
+        readonly completedAt: string | null;
+        readonly pendingMessageId: string | null;
+      }>`
+      SELECT
+        turn_id AS "turnId",
+        state,
+        completed_at AS "completedAt",
+        pending_message_id AS "pendingMessageId"
+      FROM projection_turns
+      WHERE thread_id = ${threadId}
+        AND turn_id = ${turnId}
+    `;
+
+      assert.deepEqual(turnRows, [
+        {
+          turnId: "turn-error-reconcile",
+          state: "error",
+          completedAt: erroredAt,
+          pendingMessageId: "message-error-reconcile",
+        },
+      ]);
+    }).pipe(Effect.provide(makeProjectionPipelineTestLayer(process.cwd()))),
+);
+
 const engineLayer = it.layer(
   OrchestrationEngineLive.pipe(
     Layer.provide(OrchestrationProjectionPipelineLive),
