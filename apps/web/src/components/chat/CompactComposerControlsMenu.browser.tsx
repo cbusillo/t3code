@@ -17,7 +17,11 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 
 const LOCAL_ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 
-async function mountMenu(props?: { modelSelection?: ModelSelection; prompt?: string }) {
+async function mountMenu(props?: {
+  canUsePlanMode?: boolean;
+  modelSelection?: ModelSelection;
+  prompt?: string;
+}) {
   const threadId = ThreadId.make("thread-compact-menu");
   const threadRef = scopeThreadRef(LOCAL_ENVIRONMENT_ID, threadId);
   const threadKey = scopedThreadKey(threadRef);
@@ -122,6 +126,7 @@ async function mountMenu(props?: { modelSelection?: ModelSelection; prompt?: str
   const screen = await render(
     <CompactComposerControlsMenu
       activePlan={false}
+      canUsePlanMode={props?.canUsePlanMode ?? true}
       interactionMode="default"
       planSidebarLabel="Plan"
       planSidebarOpen={false}
@@ -178,6 +183,19 @@ describe("CompactComposerControlsMenu", () => {
       expect(text).toContain("Fast Mode");
       expect(text).toContain("off");
       expect(text).toContain("on");
+    });
+  });
+
+  it("hides plan mode controls when the provider does not support plan turns", async () => {
+    await using _ = await mountMenu({ canUsePlanMode: false });
+
+    await page.getByLabelText("More composer controls").click();
+
+    await vi.waitFor(() => {
+      const text = document.body.textContent ?? "";
+      expect(text).not.toContain("Mode");
+      expect(text).not.toContain("Plan");
+      expect(text).toContain("Access");
     });
   });
 

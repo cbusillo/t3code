@@ -9,6 +9,7 @@ import {
   OrchestrationEvent,
   OrchestrationGetTurnDiffInput,
   OrchestrationLatestTurn,
+  ProviderNativeActivityPayload,
   ProjectCreatedPayload,
   ProjectMetaUpdatedPayload,
   OrchestrationProposedPlan,
@@ -37,6 +38,9 @@ const decodeThreadCreatedPayload = Schema.decodeUnknownEffect(ThreadCreatedPaylo
 const decodeOrchestrationCommand = Schema.decodeUnknownEffect(OrchestrationCommand);
 const decodeOrchestrationEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
 const decodeThreadMetaUpdatedPayload = Schema.decodeUnknownEffect(ThreadMetaUpdatedPayload);
+const decodeProviderNativeActivityPayload = Schema.decodeUnknownEffect(
+  ProviderNativeActivityPayload,
+);
 
 it.effect("parses turn diff input when fromTurnCount <= toTurnCount", () =>
   Effect.gen(function* () {
@@ -131,6 +135,26 @@ it.effect("decodes project.meta-updated payloads with explicit default provider"
       updatedAt: "2026-01-01T00:00:00.000Z",
     });
     assert.strictEqual(parsed.defaultModelSelection?.provider, "claudeAgent");
+  }),
+);
+
+it.effect("decodes provider-native activity payloads for runtime-driven work log entries", () =>
+  Effect.gen(function* () {
+    const parsed = yield* decodeProviderNativeActivityPayload({
+      provider: "everyCode",
+      eventType: "files.persisted",
+      label: "Files persisted",
+      tone: "info",
+      detail: "1 file persisted",
+      itemType: "file_change",
+      data: {
+        files: [{ filename: "src/provider.ts", fileId: "file-1" }],
+      },
+    });
+    assert.strictEqual(parsed.provider, "everyCode");
+    assert.strictEqual(parsed.eventType, "files.persisted");
+    assert.strictEqual(parsed.label, "Files persisted");
+    assert.strictEqual(parsed.itemType, "file_change");
   }),
 );
 

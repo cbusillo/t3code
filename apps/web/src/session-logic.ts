@@ -19,6 +19,7 @@ import type {
   ThreadSession,
   TurnDiffSummary,
 } from "./types";
+import { readProviderNativeActivityPresentation } from "./providerActivityPresentation";
 
 export type ProviderPickerKind = ProviderKind | "cursor";
 
@@ -29,6 +30,7 @@ export const PROVIDER_OPTIONS: Array<{
 }> = [
   { value: "codex", label: "Codex", available: true },
   { value: "claudeAgent", label: "Claude", available: true },
+  { value: "everyCode", label: "Every Code", available: true },
   { value: "cursor", label: "Cursor", available: false },
 ];
 
@@ -353,7 +355,7 @@ export function deriveActivePlanState(
   // so that TodoWrite tasks persist across follow-up messages.
   const latest =
     (latestTurnId
-      ? allPlanActivities.filter((activity) => activity.turnId === latestTurnId).at(-1)
+      ? allPlanActivities.findLast((activity) => activity.turnId === latestTurnId)
       : undefined) ??
     allPlanActivities.at(-1) ??
     null;
@@ -498,6 +500,25 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     activity.payload && typeof activity.payload === "object"
       ? (activity.payload as Record<string, unknown>)
       : null;
+  const providerNativeActivity =
+    activity.kind === "provider.activity"
+      ? readProviderNativeActivityPresentation(activity.payload)
+      : null;
+  if (providerNativeActivity) {
+    return {
+      id: activity.id,
+      createdAt: activity.createdAt,
+      label: providerNativeActivity.label,
+      tone: providerNativeActivity.tone,
+      activityKind: activity.kind,
+      ...(providerNativeActivity.detail ? { detail: providerNativeActivity.detail } : {}),
+      ...(providerNativeActivity.changedFiles
+        ? { changedFiles: [...providerNativeActivity.changedFiles] }
+        : {}),
+      ...(providerNativeActivity.itemType ? { itemType: providerNativeActivity.itemType } : {}),
+      ...(providerNativeActivity.toolTitle ? { toolTitle: providerNativeActivity.toolTitle } : {}),
+    };
+  }
   const commandPreview = extractToolCommand(payload);
   const changedFiles = extractChangedFiles(payload);
   const title = extractToolTitle(payload);

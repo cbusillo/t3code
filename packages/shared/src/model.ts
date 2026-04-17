@@ -4,6 +4,7 @@ import {
   type ClaudeCodeEffort,
   type ClaudeModelOptions,
   type CodexModelOptions,
+  type EveryCodeModelOptions,
   type ModelCapabilities,
   type ModelSelection,
   type ProviderKind,
@@ -117,6 +118,17 @@ export function normalizeClaudeModelOptionsWithCapabilities(
   return Object.keys(nextOptions).length > 0 ? nextOptions : undefined;
 }
 
+export function normalizeEveryCodeModelOptionsWithCapabilities(
+  caps: ModelCapabilities,
+  modelOptions: EveryCodeModelOptions | null | undefined,
+): EveryCodeModelOptions | undefined {
+  const reasoningEffort = resolveEffort(caps, modelOptions?.reasoningEffort);
+  const nextOptions: EveryCodeModelOptions = reasoningEffort
+    ? { reasoningEffort: reasoningEffort as EveryCodeModelOptions["reasoningEffort"] }
+    : {};
+  return Object.keys(nextOptions).length > 0 ? nextOptions : undefined;
+}
+
 export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {
   return typeof text === "string" && /\bultrathink\b/i.test(text);
 }
@@ -220,6 +232,33 @@ export function resolveApiModelId(modelSelection: ModelSelection): string {
     default: {
       return modelSelection.model;
     }
+  }
+}
+
+export function buildModelSelection(
+  provider: ProviderKind,
+  model: string,
+  options: CodexModelOptions | ClaudeModelOptions | EveryCodeModelOptions | undefined,
+): ModelSelection {
+  switch (provider) {
+    case "codex":
+      return {
+        provider,
+        model,
+        ...(options ? { options: options as CodexModelOptions } : {}),
+      };
+    case "claudeAgent":
+      return {
+        provider,
+        model,
+        ...(options ? { options: options as ClaudeModelOptions } : {}),
+      };
+    case "everyCode":
+      return {
+        provider,
+        model,
+        ...(options ? { options: options as EveryCodeModelOptions } : {}),
+      };
   }
 }
 

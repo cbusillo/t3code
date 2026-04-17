@@ -2,6 +2,7 @@ import type {
   ModelCapabilities,
   ServerProvider,
   ServerProviderAuth,
+  ServerProviderCapabilities,
   ServerProviderSkill,
   ServerProviderSlashCommand,
   ServerProviderModel,
@@ -11,6 +12,7 @@ import { Effect, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import { isWindowsCommandNotFound } from "../processRunner";
+import { getServerProviderCapabilities } from "./providerCapabilities";
 
 export const DEFAULT_TIMEOUT_MS = 4_000;
 
@@ -132,6 +134,7 @@ export function buildServerProvider(input: {
   enabled: boolean;
   checkedAt: string;
   models: ReadonlyArray<ServerProviderModel>;
+  capabilities?: Partial<ServerProviderCapabilities>;
   slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
   skills?: ReadonlyArray<ServerProviderSkill>;
   probe: ProviderProbeResult;
@@ -146,6 +149,7 @@ export function buildServerProvider(input: {
     checkedAt: input.checkedAt,
     ...(input.probe.message ? { message: input.probe.message } : {}),
     models: input.models,
+    capabilities: getServerProviderCapabilities(input.provider, input.capabilities),
     slashCommands: [...(input.slashCommands ?? [])],
     skills: [...(input.skills ?? [])],
   };

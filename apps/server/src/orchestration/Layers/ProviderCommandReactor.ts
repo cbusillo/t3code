@@ -210,6 +210,37 @@ const make = Effect.gen(function* () {
       createdAt: input.createdAt,
     });
 
+  const setThreadSessionError = Effect.fn("setThreadSessionError")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly createdAt: string;
+    readonly detail: string;
+    readonly provider?: ProviderKind;
+    readonly runtimeMode?: RuntimeMode;
+  }) {
+    const thread = yield* resolveThread(input.threadId);
+    const provider =
+      thread?.session?.providerName ?? thread?.modelSelection.provider ?? input.provider ?? null;
+    const runtimeMode =
+      thread?.session?.runtimeMode ??
+      thread?.runtimeMode ??
+      input.runtimeMode ??
+      DEFAULT_RUNTIME_MODE;
+
+    yield* setThreadSession({
+      threadId: input.threadId,
+      session: {
+        threadId: input.threadId,
+        status: "error",
+        providerName: provider,
+        runtimeMode,
+        activeTurnId: null,
+        lastError: input.detail,
+        updatedAt: input.createdAt,
+      },
+      createdAt: input.createdAt,
+    });
+  });
+
   const resolveThread = Effect.fn("resolveThread")(function* (threadId: ThreadId) {
     const readModel = yield* orchestrationEngine.getReadModel();
     return readModel.threads.find((entry) => entry.id === threadId);
@@ -573,16 +604,24 @@ const make = Effect.gen(function* () {
       interactionMode: event.payload.interactionMode,
       createdAt: event.payload.createdAt,
     }).pipe(
-      Effect.catchCause((cause) =>
-        appendProviderFailureActivity({
-          threadId: event.payload.threadId,
-          kind: "provider.turn.start.failed",
-          summary: "Provider turn start failed",
-          detail: Cause.pretty(cause),
-          turnId: null,
-          createdAt: event.payload.createdAt,
-        }),
-      ),
+      Effect.catchCause((cause) => {
+        const detail = Cause.pretty(cause);
+        return Effect.gen(function* () {
+          yield* appendProviderFailureActivity({
+            threadId: event.payload.threadId,
+            kind: "provider.turn.start.failed",
+            summary: "Provider turn start failed",
+            detail,
+            turnId: null,
+            createdAt: event.payload.createdAt,
+          });
+          yield* setThreadSessionError({
+            threadId: event.payload.threadId,
+            createdAt: event.payload.createdAt,
+            detail,
+          });
+        });
+      }),
     );
   });
 

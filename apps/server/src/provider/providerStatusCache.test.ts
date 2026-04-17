@@ -104,6 +104,11 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
         status: cachedCodex.status,
         auth: cachedCodex.auth,
         checkedAt: cachedCodex.checkedAt,
+        capabilities: {
+          selectableForChat: true,
+          sessionModelSwitch: "in-session",
+          conversationRollback: "supported",
+        },
         slashCommands: cachedCodex.slashCommands,
         skills: cachedCodex.skills,
         message: cachedCodex.message,

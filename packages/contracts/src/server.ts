@@ -11,7 +11,7 @@ import {
 import { KeybindingRule, ResolvedKeybindingsConfig } from "./keybindings";
 import { EditorId } from "./editor";
 import { ModelCapabilities } from "./model";
-import { ProviderKind } from "./orchestration";
+import { ProviderInteractionMode, ProviderKind } from "./orchestration";
 import { ServerSettings } from "./settings";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
@@ -81,6 +81,24 @@ export const ServerProviderSkill = Schema.Struct({
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
+export const ServerProviderSessionModelSwitch = Schema.Literals([
+  "in-session",
+  "restart-session",
+  "unsupported",
+]);
+export type ServerProviderSessionModelSwitch = typeof ServerProviderSessionModelSwitch.Type;
+
+export const ServerProviderConversationRollback = Schema.Literals(["supported", "unsupported"]);
+export type ServerProviderConversationRollback = typeof ServerProviderConversationRollback.Type;
+
+export const ServerProviderCapabilities = Schema.Struct({
+  selectableForChat: Schema.Boolean,
+  sessionModelSwitch: ServerProviderSessionModelSwitch,
+  conversationRollback: ServerProviderConversationRollback,
+  interactionModes: Schema.optionalKey(Schema.Array(ProviderInteractionMode)),
+});
+export type ServerProviderCapabilities = typeof ServerProviderCapabilities.Type;
+
 export const ServerProvider = Schema.Struct({
   provider: ProviderKind,
   enabled: Schema.Boolean,
@@ -91,6 +109,7 @@ export const ServerProvider = Schema.Struct({
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),
+  capabilities: Schema.optional(ServerProviderCapabilities),
   slashCommands: Schema.Array(ServerProviderSlashCommand).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

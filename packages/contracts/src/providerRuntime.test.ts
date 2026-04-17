@@ -140,6 +140,31 @@ describe("ProviderRuntimeEvent", () => {
     ).toThrow();
   });
 
+  it("decodes generic runtime info events", () => {
+    const parsed = decodeRuntimeEvent({
+      type: "runtime.info",
+      eventId: "event-runtime-info-1",
+      provider: "everyCode",
+      createdAt: "2026-02-28T00:00:03.500Z",
+      threadId: "thread-info-1",
+      payload: {
+        message: "Provider shutdown completed.",
+        detail: {
+          method: "codex/event/shutdown_complete",
+        },
+      },
+    });
+
+    expect(parsed.type).toBe("runtime.info");
+    if (parsed.type !== "runtime.info") {
+      throw new Error("expected runtime.info");
+    }
+    expect(parsed.payload.message).toBe("Provider shutdown completed.");
+    expect(parsed.payload.detail).toEqual({
+      method: "codex/event/shutdown_complete",
+    });
+  });
+
   it("decodes normalized thread token usage snapshots", () => {
     const parsed = decodeRuntimeEvent({
       type: "thread.token-usage.updated",

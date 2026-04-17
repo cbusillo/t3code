@@ -4,6 +4,7 @@ import {
   CommandId,
   MessageId,
   type OrchestrationEvent,
+  type ProviderNativeActivityPayload,
   type OrchestrationProposedPlanId,
   CheckpointRef,
   isToolLifecycleItemType,
@@ -158,6 +159,154 @@ function requestKindFromCanonicalRequestType(
   }
 }
 
+function joinProviderActivityDetails(
+  values: ReadonlyArray<string | null | undefined>,
+): string | undefined {
+  const parts = values
+    .map((value) => value?.trim())
+    .filter((value): value is string => typeof value === "string" && value.length > 0);
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+function formatFilesPersistedDetail(payload: {
+  files: ReadonlyArray<{ filename: string }>;
+  failed?: ReadonlyArray<{ filename: string; error: string }> | undefined;
+}): string | undefined {
+  const persistedCount = payload.files.length;
+  const failedCount = payload.failed?.length ?? 0;
+  const summary = [
+    persistedCount > 0
+      ? `${persistedCount} file${persistedCount === 1 ? "" : "s"} persisted`
+      : null,
+    failedCount > 0 ? `${failedCount} failed` : null,
+  ]
+    .filter((value): value is string => value !== null)
+    .join("; ");
+  const samplePersisted = payload.files
+    .slice(0, 3)
+    .map((file) => file.filename)
+    .join(", ");
+  const sampleFailed = (payload.failed ?? [])
+    .slice(0, 2)
+    .map((entry) => `${entry.filename}: ${entry.error}`)
+    .join("\n");
+  return joinProviderActivityDetails([
+    summary.length > 0 ? summary : undefined,
+    samplePersisted.length > 0 ? samplePersisted : undefined,
+    sampleFailed.length > 0 ? sampleFailed : undefined,
+  ]);
+}
+
+function toProviderNativeActivityPayload(
+  event: ProviderRuntimeEvent,
+): ProviderNativeActivityPayload | undefined {
+  switch (event.type) {
+    case "hook.started":
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: `${event.payload.hookName} hook started`,
+        tone: "info",
+        ...(event.payload.hookEvent ? { detail: `Event: ${event.payload.hookEvent}` } : {}),
+        data: event.payload,
+      };
+    case "hook.progress": {
+      const detail = joinProviderActivityDetails([
+        event.payload.output,
+        event.payload.stdout,
+        event.payload.stderr,
+      ]);
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: "Hook output",
+        tone: "info",
+        ...(detail ? { detail } : {}),
+        data: event.payload,
+      };
+    }
+    case "hook.completed": {
+      const detail = joinProviderActivityDetails([
+        event.payload.output,
+        event.payload.stdout,
+        event.payload.stderr,
+        typeof event.payload.exitCode === "number"
+          ? `Exit code: ${String(event.payload.exitCode)}`
+          : undefined,
+      ]);
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label:
+          event.payload.outcome === "error"
+            ? "Hook failed"
+            : event.payload.outcome === "cancelled"
+              ? "Hook cancelled"
+              : "Hook completed",
+        tone: event.payload.outcome === "error" ? "error" : "info",
+        ...(detail ? { detail } : {}),
+        data: event.payload,
+      };
+    }
+    case "tool.progress": {
+      const detail = joinProviderActivityDetails([
+        event.payload.summary,
+        event.payload.toolName,
+        typeof event.payload.elapsedSeconds === "number"
+          ? `Elapsed: ${event.payload.elapsedSeconds.toFixed(1)}s`
+          : undefined,
+      ]);
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: event.payload.toolName ? `${event.payload.toolName} progress` : "Tool progress",
+        tone: "tool",
+        ...(detail ? { detail } : {}),
+        data: event.payload,
+      };
+    }
+    case "tool.summary":
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: "Tool summary",
+        tone: "tool",
+        detail: event.payload.summary,
+        data: event.payload,
+      };
+    case "files.persisted": {
+      const detail = formatFilesPersistedDetail(event.payload);
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: "Files persisted",
+        tone: (event.payload.failed?.length ?? 0) > 0 ? "error" : "info",
+        ...(detail ? { detail } : {}),
+        itemType: "file_change",
+        data: event.payload,
+      };
+    }
+    case "item.completed": {
+      if (
+        event.payload.itemType !== "review_entered" &&
+        event.payload.itemType !== "review_exited"
+      ) {
+        return undefined;
+      }
+      return {
+        provider: event.provider,
+        eventType: event.type,
+        label: event.payload.title ?? "Code review",
+        tone: "info",
+        ...(event.payload.detail ? { detail: event.payload.detail } : {}),
+        data: event.payload,
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
 function runtimeEventToActivities(
   event: ProviderRuntimeEvent,
 ): ReadonlyArray<OrchestrationThreadActivity> {
@@ -167,6 +316,22 @@ function runtimeEventToActivities(
       ? { sequence: eventWithSequence.sessionSequence }
       : {};
   })();
+  const providerNativeActivity = toProviderNativeActivityPayload(event);
+  if (providerNativeActivity) {
+    return [
+      {
+        id: event.eventId,
+        createdAt: event.createdAt,
+        tone: providerNativeActivity.tone,
+        kind: "provider.activity",
+        summary: providerNativeActivity.label,
+        payload: providerNativeActivity,
+        turnId: toTurnId(event.turnId) ?? null,
+        ...maybeSequence,
+      },
+    ];
+  }
+
   switch (event.type) {
     case "request.opened": {
       if (event.payload.requestType === "tool_user_input") {
@@ -233,6 +398,24 @@ function runtimeEventToActivities(
           summary: "Runtime error",
           payload: {
             message: truncateDetail(event.payload.message),
+          },
+          turnId: toTurnId(event.turnId) ?? null,
+          ...maybeSequence,
+        },
+      ];
+    }
+
+    case "runtime.info": {
+      return [
+        {
+          id: event.eventId,
+          createdAt: event.createdAt,
+          tone: "info",
+          kind: "runtime.info",
+          summary: "Runtime info",
+          payload: {
+            message: truncateDetail(event.payload.message),
+            ...(event.payload.detail !== undefined ? { detail: event.payload.detail } : {}),
           },
           turnId: toTurnId(event.turnId) ?? null,
           ...maybeSequence,

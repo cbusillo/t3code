@@ -246,14 +246,17 @@ const hasMetricSnapshot = (
 function makeProviderServiceLayer() {
   const codex = makeFakeCodexAdapter();
   const claude = makeFakeCodexAdapter("claudeAgent");
+  const everyCode = makeFakeCodexAdapter("everyCode");
   const registry: typeof ProviderAdapterRegistry.Service = {
     getByProvider: (provider) =>
       provider === "codex"
         ? Effect.succeed(codex.adapter)
         : provider === "claudeAgent"
           ? Effect.succeed(claude.adapter)
-          : Effect.fail(new ProviderUnsupportedError({ provider })),
-    listProviders: () => Effect.succeed(["codex", "claudeAgent"]),
+          : provider === "everyCode"
+            ? Effect.succeed(everyCode.adapter)
+            : Effect.fail(new ProviderUnsupportedError({ provider })),
+    listProviders: () => Effect.succeed(["codex", "claudeAgent", "everyCode"]),
   };
 
   const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
@@ -280,6 +283,7 @@ function makeProviderServiceLayer() {
   return {
     codex,
     claude,
+    everyCode,
     layer,
   };
 }
@@ -591,6 +595,48 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("rejects rollback for adapters that declare it unsupported", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const capabilities = routing.codex.adapter.capabilities as {
+        conversationRollback?: "supported" | "unsupported";
+      };
+      const previousRollbackCapability = capabilities.conversationRollback;
+      capabilities.conversationRollback = "unsupported";
+      routing.codex.rollbackThread.mockClear();
+
+      const session = yield* provider.startSession(asThreadId("thread-no-rollback"), {
+        provider: "codex",
+        threadId: asThreadId("thread-no-rollback"),
+        cwd: "/tmp/project",
+        runtimeMode: "full-access",
+      });
+
+      const result = yield* provider
+        .rollbackConversation({
+          threadId: session.threadId,
+          numTurns: 1,
+        })
+        .pipe(Effect.result);
+
+      assertFailure(
+        result,
+        new ProviderValidationError({
+          operation: "ProviderService.rollbackConversation",
+          issue: "codex does not support conversation rollback.",
+        }),
+      );
+      assert.equal(routing.codex.rollbackThread.mock.calls.length, 0);
+
+      if (previousRollbackCapability === undefined) {
+        delete capabilities.conversationRollback;
+      } else {
+        capabilities.conversationRollback = previousRollbackCapability;
+      }
+      yield* provider.stopSession({ threadId: session.threadId });
+    }),
+  );
+
   it.effect("recovers stale persisted sessions for rollback by resuming thread identity", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -749,6 +795,71 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("recovers stale Every Code sessions for sendTurn using persisted resume cursor", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-every-code-send-turn");
+      const resumeCursor = {
+        conversationId: "conv-every-code-send-turn",
+        rolloutPath: "/tmp/every-code-send-turn.jsonl",
+      };
+
+      yield* directory.upsert({
+        provider: "everyCode",
+        adapterKey: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+        status: "stopped",
+        resumeCursor,
+        runtimePayload: {
+          cwd: "/tmp/project-every-code-send-turn",
+          modelSelection: {
+            provider: "everyCode",
+            model: "gpt-5.4",
+            options: {
+              effort: "high",
+            },
+          },
+        },
+      });
+
+      routing.everyCode.startSession.mockClear();
+      routing.everyCode.sendTurn.mockClear();
+
+      yield* provider.sendTurn({
+        threadId,
+        input: "resume with every code",
+        attachments: [],
+      });
+
+      assert.equal(routing.everyCode.startSession.mock.calls.length, 1);
+      const resumedStartInput = routing.everyCode.startSession.mock.calls[0]?.[0];
+      assert.equal(typeof resumedStartInput === "object" && resumedStartInput !== null, true);
+      if (resumedStartInput && typeof resumedStartInput === "object") {
+        const startPayload = resumedStartInput as {
+          provider?: string;
+          cwd?: string;
+          modelSelection?: unknown;
+          resumeCursor?: unknown;
+          threadId?: string;
+        };
+        assert.equal(startPayload.provider, "everyCode");
+        assert.equal(startPayload.cwd, "/tmp/project-every-code-send-turn");
+        assert.deepEqual(startPayload.modelSelection, {
+          provider: "everyCode",
+          model: "gpt-5.4",
+          options: {
+            effort: "high",
+          },
+        });
+        assert.deepEqual(startPayload.resumeCursor, resumeCursor);
+        assert.equal(startPayload.threadId, threadId);
+      }
+      assert.equal(routing.everyCode.sendTurn.mock.calls.length, 1);
+    }),
+  );
+
   it.effect("lists no sessions after adapter runtime clears", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -766,6 +877,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
 
       yield* routing.codex.stopAll();
       yield* routing.claude.stopAll();
+      yield* routing.everyCode.stopAll();
 
       const remaining = yield* provider.listSessions();
       assert.equal(remaining.length, 0);

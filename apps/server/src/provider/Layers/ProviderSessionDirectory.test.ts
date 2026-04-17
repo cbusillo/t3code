@@ -204,4 +204,44 @@ it.layer(makeDirectoryLayer(SqlitePersistenceMemory))("ProviderSessionDirectoryL
 
       fs.rmSync(tempDir, { recursive: true, force: true });
     }));
+
+  it("decodes persisted Every Code bindings", () =>
+    Effect.gen(function* () {
+      const directory = yield* ProviderSessionDirectory;
+      const runtimeRepository = yield* ProviderSessionRuntimeRepository;
+      const threadId = ThreadId.make("thread-every-code");
+
+      yield* runtimeRepository.upsert({
+        threadId,
+        providerName: "everyCode",
+        adapterKey: "everyCode",
+        runtimeMode: "full-access",
+        status: "running",
+        lastSeenAt: new Date().toISOString(),
+        resumeCursor: {
+          conversationId: "conv-every-code",
+        },
+        runtimePayload: {
+          cwd: "/tmp/every-code",
+        },
+      });
+
+      const provider = yield* directory.getProvider(threadId);
+      assert.equal(provider, "everyCode");
+
+      const binding = yield* directory.getBinding(threadId);
+      assertSome(binding, {
+        threadId,
+        provider: "everyCode",
+        adapterKey: "everyCode",
+        runtimeMode: "full-access",
+        status: "running",
+        resumeCursor: {
+          conversationId: "conv-every-code",
+        },
+        runtimePayload: {
+          cwd: "/tmp/every-code",
+        },
+      });
+    }));
 });

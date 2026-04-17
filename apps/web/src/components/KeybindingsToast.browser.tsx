@@ -99,6 +99,7 @@ function createBaseServerConfig(): ServerConfig {
       providers: {
         codex: { enabled: true, binaryPath: "", homePath: "", customModels: [] },
         claudeAgent: { enabled: true, binaryPath: "", customModels: [] },
+        everyCode: { enabled: false, binaryPath: "code", customModels: [] },
       },
     },
   };
