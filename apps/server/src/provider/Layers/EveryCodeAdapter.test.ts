@@ -199,6 +199,40 @@ testLayer("EveryCodeAdapterLive", (it) => {
     }),
   );
 
+  it.effect("sends supervised default turns with read-only sandbox settings", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-supervised-default-turn");
+      const cwd = "/tmp/every-code-supervised-default-turn";
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        cwd,
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "pwd",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+      const sendTurnCall = client.requests.find(
+        (request: { method: string; params: unknown }) => request.method === "sendUserTurn",
+      );
+      assert.ok(sendTurnCall);
+      const params = sendTurnCall.params as Record<string, unknown>;
+      const sandboxPolicy = params.sandboxPolicy as Record<string, unknown>;
+
+      assert.equal(params.conversationId, "conv-1");
+      assert.equal(params.cwd, cwd);
+      assert.equal(params.approvalPolicy, "untrusted");
+      assert.equal(sandboxPolicy.type, "read-only");
+    }),
+  );
+
   it.effect("passes approval and sandbox overrides when resuming a session", () =>
     Effect.gen(function* () {
       mockAppServer.handlers.push(async (_client, method, _params) => {
@@ -432,6 +466,618 @@ testLayer("EveryCodeAdapterLive", (it) => {
     }),
   );
 
+  it.effect("opens and resolves modern file-change approval requests", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-file-change-approval");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "write a file",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const openedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "file-change-approval-1",
+        method: "item/fileChange/requestApproval",
+        params: {
+          turnId: turn.turnId,
+          callId: "patch-call-1",
+          reason: "Write everycode-supervised-check.txt",
+        },
+      });
+
+      const opened = yield* Fiber.join(openedFiber);
+      assert.equal(opened._tag, "Some");
+      if (opened._tag !== "Some") {
+        return;
+      }
+      assert.equal(opened.value.type, "request.opened");
+      if (opened.value.type !== "request.opened") {
+        return;
+      }
+      assert.equal(opened.value.turnId, turn.turnId);
+      assert.equal(opened.value.itemId, "patch-call-1");
+      assert.equal(opened.value.requestId, expectedRequestId);
+      assert.equal(opened.value.payload.requestType, "file_change_approval");
+      assert.equal(opened.value.payload.detail, "Write everycode-supervised-check.txt");
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToRequest(threadId, expectedRequestId, "accept");
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "request.resolved");
+      if (resolved.value.type !== "request.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "patch-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.equal(resolved.value.payload.requestType, "file_change_approval");
+      assert.equal(resolved.value.payload.decision, "accept");
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "file-change-approval-1",
+          response: {
+            result: {
+              decision: "accept",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("opens and resolves modern command approval requests without legacy remapping", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-command-approval");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "run git status",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const openedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "command-approval-1",
+        method: "item/commandExecution/requestApproval",
+        params: {
+          turnId: turn.turnId,
+          callId: "command-call-1",
+          command: ["git", "status", "--short"],
+          reason: "Inspect the worktree",
+        },
+      });
+
+      const opened = yield* Fiber.join(openedFiber);
+      assert.equal(opened._tag, "Some");
+      if (opened._tag !== "Some") {
+        return;
+      }
+      assert.equal(opened.value.type, "request.opened");
+      if (opened.value.type !== "request.opened") {
+        return;
+      }
+      assert.equal(opened.value.turnId, turn.turnId);
+      assert.equal(opened.value.itemId, "command-call-1");
+      assert.equal(opened.value.requestId, expectedRequestId);
+      assert.equal(opened.value.payload.requestType, "command_execution_approval");
+      assert.equal(opened.value.payload.detail, "git status --short");
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToRequest(threadId, expectedRequestId, "acceptForSession");
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "request.resolved");
+      if (resolved.value.type !== "request.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "command-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.equal(resolved.value.payload.requestType, "command_execution_approval");
+      assert.equal(resolved.value.payload.decision, "acceptForSession");
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "command-approval-1",
+          response: {
+            result: {
+              decision: "acceptForSession",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("opens and resolves modern user-input requests", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-user-input-request");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "ask a follow-up question",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const requestedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "user-input-request-1",
+        method: "item/tool/requestUserInput",
+        params: {
+          turnId: turn.turnId,
+          callId: "input-call-1",
+          questions: [
+            {
+              id: "review_scope",
+              header: "Scope",
+              question: "What should I review?",
+              options: [
+                {
+                  label: "Diff",
+                  description: "Review the changed files only.",
+                },
+                {
+                  label: "Repo",
+                  description: "Review the whole repository.",
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      const requested = yield* Fiber.join(requestedFiber);
+      assert.equal(requested._tag, "Some");
+      if (requested._tag !== "Some") {
+        return;
+      }
+      assert.equal(requested.value.type, "user-input.requested");
+      if (requested.value.type !== "user-input.requested") {
+        return;
+      }
+      assert.equal(requested.value.turnId, turn.turnId);
+      assert.equal(requested.value.itemId, "input-call-1");
+      assert.equal(requested.value.requestId, expectedRequestId);
+      assert.deepEqual(requested.value.payload.questions, [
+        {
+          id: "review_scope",
+          header: "Scope",
+          question: "What should I review?",
+          multiSelect: false,
+          options: [
+            {
+              label: "Diff",
+              description: "Review the changed files only.",
+            },
+            {
+              label: "Repo",
+              description: "Review the whole repository.",
+            },
+          ],
+        },
+      ]);
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToUserInput(threadId, expectedRequestId, {
+        review_scope: "Diff",
+      });
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "user-input.resolved");
+      if (resolved.value.type !== "user-input.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "input-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.deepEqual(resolved.value.payload.answers, {
+        review_scope: "Diff",
+      });
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "user-input-request-1",
+          response: {
+            result: {
+              answers: {
+                review_scope: {
+                  answers: ["Diff"],
+                },
+              },
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("rejects malformed modern user-input requests", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-user-input-invalid-request");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      client.emit("request", {
+        id: "user-input-invalid-1",
+        method: "item/tool/requestUserInput",
+        params: {
+          callId: "input-invalid-1",
+          questions: [
+            {
+              id: "review_scope",
+              header: "Scope",
+              question: "What should I review?",
+              options: [
+                {
+                  label: "Diff",
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      yield* sleep(20);
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "user-input-invalid-1",
+          response: {
+            error: {
+              code: -32602,
+              message: "Unsupported user-input request payload.",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("rejects unsupported modern app-server requests", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-unsupported-request");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      client.emit("request", {
+        id: "unsupported-request-1",
+        method: "item/tool/unsupported",
+        params: {
+          callId: "unsupported-call-1",
+        },
+      });
+
+      yield* sleep(20);
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "unsupported-request-1",
+          response: {
+            error: {
+              code: -32601,
+              message: "Unsupported server request: item/tool/unsupported",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("remaps legacy command approval decisions to the old app-server shape", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-legacy-command-approval");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "run ls",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const openedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "legacy-command-approval-1",
+        method: "execCommandApproval",
+        params: {
+          turnId: turn.turnId,
+          callId: "legacy-command-call-1",
+          command: ["ls", "-1"],
+        },
+      });
+
+      const opened = yield* Fiber.join(openedFiber);
+      assert.equal(opened._tag, "Some");
+      if (opened._tag !== "Some") {
+        return;
+      }
+      assert.equal(opened.value.type, "request.opened");
+      if (opened.value.type !== "request.opened") {
+        return;
+      }
+      assert.equal(opened.value.turnId, turn.turnId);
+      assert.equal(opened.value.itemId, "legacy-command-call-1");
+      assert.equal(opened.value.requestId, expectedRequestId);
+      assert.equal(opened.value.payload.requestType, "command_execution_approval");
+      assert.equal(opened.value.payload.detail, "ls -1");
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToRequest(threadId, expectedRequestId, "acceptForSession");
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "request.resolved");
+      if (resolved.value.type !== "request.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "legacy-command-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.equal(resolved.value.payload.requestType, "command_execution_approval");
+      assert.equal(resolved.value.payload.decision, "acceptForSession");
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "legacy-command-approval-1",
+          response: {
+            result: {
+              decision: "approved_for_session",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("remaps legacy file-change approval decisions to the old app-server shape", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-legacy-file-change-approval");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "apply a patch",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const openedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "legacy-file-change-approval-1",
+        method: "applyPatchApproval",
+        params: {
+          turnId: turn.turnId,
+          callId: "legacy-patch-call-1",
+          reason: "Modify tracked files",
+        },
+      });
+
+      const opened = yield* Fiber.join(openedFiber);
+      assert.equal(opened._tag, "Some");
+      if (opened._tag !== "Some") {
+        return;
+      }
+      assert.equal(opened.value.type, "request.opened");
+      if (opened.value.type !== "request.opened") {
+        return;
+      }
+      assert.equal(opened.value.turnId, turn.turnId);
+      assert.equal(opened.value.itemId, "legacy-patch-call-1");
+      assert.equal(opened.value.requestId, expectedRequestId);
+      assert.equal(opened.value.payload.requestType, "file_change_approval");
+      assert.equal(opened.value.payload.detail, "Modify tracked files");
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToRequest(threadId, expectedRequestId, "decline");
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "request.resolved");
+      if (resolved.value.type !== "request.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "legacy-patch-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.equal(resolved.value.payload.requestType, "file_change_approval");
+      assert.equal(resolved.value.payload.decision, "decline");
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "legacy-file-change-approval-1",
+          response: {
+            result: {
+              decision: "denied",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("remaps legacy cancellation decisions to abort for the old app-server shape", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-legacy-cancel-approval");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "attempt a patch",
+      });
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+
+      const expectedRequestId = ApprovalRequestId.make(`uuid-${mockAppServer.nextUuid}`);
+      const openedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+      client.emit("request", {
+        id: "legacy-cancel-approval-1",
+        method: "applyPatchApproval",
+        params: {
+          turnId: turn.turnId,
+          callId: "legacy-cancel-call-1",
+          reason: "Abort the patch request",
+        },
+      });
+
+      const opened = yield* Fiber.join(openedFiber);
+      assert.equal(opened._tag, "Some");
+      if (opened._tag !== "Some") {
+        return;
+      }
+      assert.equal(opened.value.type, "request.opened");
+      if (opened.value.type !== "request.opened") {
+        return;
+      }
+      assert.equal(opened.value.turnId, turn.turnId);
+      assert.equal(opened.value.itemId, "legacy-cancel-call-1");
+      assert.equal(opened.value.requestId, expectedRequestId);
+      assert.equal(opened.value.payload.requestType, "file_change_approval");
+      assert.equal(opened.value.payload.detail, "Abort the patch request");
+
+      const resolvedFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* adapter.respondToRequest(threadId, expectedRequestId, "cancel");
+
+      const resolved = yield* Fiber.join(resolvedFiber);
+      assert.equal(resolved._tag, "Some");
+      if (resolved._tag !== "Some") {
+        return;
+      }
+      assert.equal(resolved.value.type, "request.resolved");
+      if (resolved.value.type !== "request.resolved") {
+        return;
+      }
+      assert.equal(resolved.value.turnId, turn.turnId);
+      assert.equal(resolved.value.itemId, "legacy-cancel-call-1");
+      assert.equal(resolved.value.requestId, expectedRequestId);
+      assert.equal(resolved.value.payload.requestType, "file_change_approval");
+      assert.equal(resolved.value.payload.decision, "cancel");
+
+      assert.deepEqual(client.responses, [
+        {
+          id: "legacy-cancel-approval-1",
+          response: {
+            result: {
+              decision: "abort",
+            },
+          },
+        },
+      ]);
+    }),
+  );
+
   it.effect("records and rejects unsupported dynamic tool-call requests", () =>
     Effect.gen(function* () {
       enqueueHappyPathSession();
@@ -499,6 +1145,216 @@ testLayer("EveryCodeAdapterLive", (it) => {
           },
         },
       ]);
+    }),
+  );
+
+  it.effect("maps direct modern delta notification aliases into canonical content streams", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-direct-delta-aliases");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "exercise direct delta aliases",
+      });
+
+      const eventsFiber = yield* Stream.take(adapter.streamEvents, 4).pipe(
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+      client.emit("notification", {
+        method: "item/agentMessage/delta",
+        params: {
+          itemId: "assistant-direct-alias-1",
+          delta: "Assistant delta.",
+          contentIndex: 1,
+        },
+      });
+      client.emit("notification", {
+        method: "item/reasoning/textDelta",
+        params: {
+          turnId: turn.turnId,
+          itemId: "reasoning-direct-alias-1",
+          delta: "Reasoning delta.",
+          contentIndex: 0,
+        },
+      });
+      client.emit("notification", {
+        method: "item/commandExecution/outputDelta",
+        params: {
+          turnId: turn.turnId,
+          itemId: "command-direct-alias-1",
+          delta: "Command output.",
+        },
+      });
+      client.emit("notification", {
+        method: "item/fileChange/outputDelta",
+        params: {
+          turnId: turn.turnId,
+          itemId: "file-change-direct-alias-1",
+          delta: "File change output.",
+        },
+      });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(events[0]?.type, "content.delta");
+      if (events[0]?.type === "content.delta") {
+        assert.equal(events[0].turnId, turn.turnId);
+        assert.equal(events[0].itemId, "assistant-direct-alias-1");
+        assert.equal(events[0].payload.streamKind, "assistant_text");
+        assert.equal(events[0].payload.contentIndex, 1);
+        assert.equal(events[0].payload.delta, "Assistant delta.");
+      }
+
+      assert.equal(events[1]?.type, "content.delta");
+      if (events[1]?.type === "content.delta") {
+        assert.equal(events[1].turnId, turn.turnId);
+        assert.equal(events[1].itemId, "reasoning-direct-alias-1");
+        assert.equal(events[1].payload.streamKind, "reasoning_text");
+        assert.equal(events[1].payload.contentIndex, 0);
+        assert.equal(events[1].payload.delta, "Reasoning delta.");
+      }
+
+      assert.equal(events[2]?.type, "content.delta");
+      if (events[2]?.type === "content.delta") {
+        assert.equal(events[2].turnId, turn.turnId);
+        assert.equal(events[2].itemId, "command-direct-alias-1");
+        assert.equal(events[2].payload.streamKind, "command_output");
+        assert.equal(events[2].payload.delta, "Command output.");
+      }
+
+      assert.equal(events[3]?.type, "content.delta");
+      if (events[3]?.type === "content.delta") {
+        assert.equal(events[3].turnId, turn.turnId);
+        assert.equal(events[3].itemId, "file-change-direct-alias-1");
+        assert.equal(events[3].payload.streamKind, "file_change_output");
+        assert.equal(events[3].payload.delta, "File change output.");
+      }
+    }),
+  );
+
+  it.effect("maps remaining legacy unsupported callback notifications into runtime warnings", () =>
+    Effect.gen(function* () {
+      enqueueHappyPathSession();
+      const adapter = yield* EveryCodeAdapter;
+      const threadId = asThreadId("thread-legacy-unsupported-callbacks");
+
+      yield* adapter.startSession({
+        provider: "everyCode",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 4).pipe(Stream.runDrain);
+
+      const turn = yield* adapter.sendTurn({
+        threadId,
+        input: "exercise unsupported legacy callbacks",
+      });
+
+      const eventsFiber = yield* Stream.take(adapter.streamEvents, 4).pipe(
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const client = mockAppServer.instances[0];
+      assert.ok(client);
+      client.emit("notification", {
+        method: "codex/event/apply_patch_approval_request",
+        params: {
+          id: "evt-legacy-patch-approval",
+          msg: {
+            type: "apply_patch_approval_request",
+            turn_id: turn.turnId,
+            call_id: "legacy-patch-approval-call-1",
+            reason: "Patch tracked files",
+          },
+        },
+      });
+      client.emit("notification", {
+        method: "codex/event/request_user_input",
+        params: {
+          id: "evt-legacy-user-input",
+          msg: {
+            type: "request_user_input",
+            turn_id: turn.turnId,
+            call_id: "legacy-user-input-call-1",
+          },
+        },
+      });
+      client.emit("notification", {
+        method: "codex/event/dynamic_tool_call_request",
+        params: {
+          id: "evt-legacy-dynamic-tool",
+          msg: {
+            type: "dynamic_tool_call_request",
+            turn_id: turn.turnId,
+            call_id: "legacy-dynamic-tool-call-1",
+          },
+        },
+      });
+      client.emit("notification", {
+        method: "codex/event/elicitation_request",
+        params: {
+          id: "evt-legacy-elicitation",
+          msg: {
+            type: "elicitation_request",
+            turn_id: turn.turnId,
+            call_id: "legacy-elicitation-call-1",
+          },
+        },
+      });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(events[0]?.type, "runtime.warning");
+      if (events[0]?.type === "runtime.warning") {
+        assert.equal(events[0].turnId, turn.turnId);
+        assert.equal(events[0].itemId, "legacy-patch-approval-call-1");
+        assert.equal(
+          events[0].payload.message,
+          "Legacy patch approval notifications cannot be answered by T3 Code.",
+        );
+      }
+
+      assert.equal(events[1]?.type, "runtime.warning");
+      if (events[1]?.type === "runtime.warning") {
+        assert.equal(events[1].turnId, turn.turnId);
+        assert.equal(events[1].itemId, "legacy-user-input-call-1");
+        assert.equal(
+          events[1].payload.message,
+          "Legacy user-input notifications cannot be answered by T3 Code.",
+        );
+      }
+
+      assert.equal(events[2]?.type, "runtime.warning");
+      if (events[2]?.type === "runtime.warning") {
+        assert.equal(events[2].turnId, turn.turnId);
+        assert.equal(events[2].itemId, "legacy-dynamic-tool-call-1");
+        assert.equal(
+          events[2].payload.message,
+          "Legacy dynamic tool-call notifications cannot be answered by T3 Code.",
+        );
+      }
+
+      assert.equal(events[3]?.type, "runtime.warning");
+      if (events[3]?.type === "runtime.warning") {
+        assert.equal(events[3].turnId, turn.turnId);
+        assert.equal(events[3].itemId, "legacy-elicitation-call-1");
+        assert.equal(
+          events[3].payload.message,
+          "Legacy MCP elicitation notifications cannot be answered by T3 Code.",
+        );
+      }
     }),
   );
 
