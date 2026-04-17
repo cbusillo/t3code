@@ -1755,6 +1755,59 @@ describe("ProviderRuntimeIngestion", () => {
     expect(activityPayload?.message).toBe("runtime activity exploded");
   });
 
+  it("records runtime.info activities without changing active session state", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-runtime-info-turn-started"),
+      provider: "everyCode",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-runtime-info"),
+      payload: {},
+    });
+
+    harness.emit({
+      type: "runtime.info",
+      eventId: asEventId("evt-runtime-info"),
+      provider: "everyCode",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-runtime-info"),
+      payload: {
+        message: "Rolled back 1 user turn.",
+        detail: {
+          num_turns: 1,
+        },
+      },
+    });
+
+    const thread = await waitForThread(
+      harness.engine,
+      (entry) =>
+        entry.session?.status === "running" &&
+        entry.activities.some(
+          (activity: ProviderRuntimeTestActivity) =>
+            activity.id === "evt-runtime-info" && activity.kind === "runtime.info",
+        ),
+    );
+    const activity = thread.activities.find(
+      (entry: ProviderRuntimeTestActivity) => entry.id === "evt-runtime-info",
+    );
+    const activityPayload =
+      activity?.payload && typeof activity.payload === "object"
+        ? (activity.payload as Record<string, unknown>)
+        : undefined;
+
+    expect(thread.session?.activeTurnId).toBe("turn-runtime-info");
+    expect(activityPayload?.message).toBe("Rolled back 1 user turn.");
+    expect(activityPayload?.detail).toEqual({
+      num_turns: 1,
+    });
+  });
+
   it("keeps the session running when a runtime.warning arrives during an active turn", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();
@@ -2265,6 +2318,114 @@ describe("ProviderRuntimeIngestion", () => {
         (entry: ProviderRuntimeTestProposedPlan) => entry.id === "plan:thread-1:turn:turn-task-1",
       )?.planMarkdown,
     ).toBe("# Plan title");
+  });
+
+  it("projects provider-native hook and file persistence events into thread activities", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "hook.started",
+      eventId: asEventId("evt-hook-started"),
+      provider: "claudeAgent",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-native-1"),
+      payload: {
+        hookId: "hook-1",
+        hookName: "PreToolUse",
+        hookEvent: "before-command",
+      },
+    });
+
+    harness.emit({
+      type: "files.persisted",
+      eventId: asEventId("evt-files-persisted"),
+      provider: "claudeAgent",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-native-1"),
+      payload: {
+        files: [{ filename: "src/provider.ts", fileId: "file-1" }],
+        failed: [{ filename: "src/broken.ts", error: "Permission denied" }],
+      },
+    });
+
+    const thread = await waitForThread(harness.engine, (entry) =>
+      entry.activities.some(
+        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-files-persisted",
+      ),
+    );
+
+    const hookStarted = thread.activities.find(
+      (activity: ProviderRuntimeTestActivity) => activity.id === "evt-hook-started",
+    );
+    const filesPersisted = thread.activities.find(
+      (activity: ProviderRuntimeTestActivity) => activity.id === "evt-files-persisted",
+    );
+
+    const hookPayload =
+      hookStarted?.payload && typeof hookStarted.payload === "object"
+        ? (hookStarted.payload as Record<string, unknown>)
+        : undefined;
+    const filesPayload =
+      filesPersisted?.payload && typeof filesPersisted.payload === "object"
+        ? (filesPersisted.payload as Record<string, unknown>)
+        : undefined;
+
+    expect(hookStarted?.kind).toBe("provider.activity");
+    expect(hookStarted?.summary).toBe("PreToolUse hook started");
+    expect(hookPayload?.eventType).toBe("hook.started");
+    expect(hookPayload?.detail).toBe("Event: before-command");
+    expect(filesPersisted?.kind).toBe("provider.activity");
+    expect(filesPersisted?.tone).toBe("error");
+    expect(filesPersisted?.summary).toBe("Files persisted");
+    expect(filesPayload?.itemType).toBe("file_change");
+    expect(String(filesPayload?.detail ?? "")).toContain("1 file persisted; 1 failed");
+    expect(String(filesPayload?.detail ?? "")).toContain("src/provider.ts");
+    expect(String(filesPayload?.detail ?? "")).toContain("src/broken.ts: Permission denied");
+  });
+
+  it("projects review item completions as provider activity", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-review-entered"),
+      provider: "everyCode",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-1"),
+      payload: {
+        itemType: "review_entered",
+        status: "completed",
+        title: "Code review started",
+        detail: "Focus on state handling.",
+        data: {
+          hint: "Focus on state handling.",
+        },
+      },
+    });
+
+    const thread = await waitForThread(harness.engine, (entry) =>
+      entry.activities.some(
+        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-review-entered",
+      ),
+    );
+
+    const reviewActivity = thread.activities.find(
+      (activity: ProviderRuntimeTestActivity) => activity.id === "evt-review-entered",
+    );
+    const reviewPayload =
+      reviewActivity?.payload && typeof reviewActivity.payload === "object"
+        ? (reviewActivity.payload as Record<string, unknown>)
+        : undefined;
+
+    expect(reviewActivity?.kind).toBe("provider.activity");
+    expect(reviewActivity?.summary).toBe("Code review started");
+    expect(reviewPayload?.eventType).toBe("item.completed");
+    expect(reviewPayload?.detail).toBe("Focus on state handling.");
   });
 
   it("projects structured user input request and resolution as thread activities", async () => {

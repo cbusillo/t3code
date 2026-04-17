@@ -74,6 +74,7 @@ interface TimelineRowSharedState {
   activeTurnId: TurnId | null | undefined;
   isWorking: boolean;
   isRevertingCheckpoint: boolean;
+  providerSupportsRollback: boolean;
   completionSummary: string | null;
   timestampFormat: TimestampFormat;
   routeThreadKey: string;
@@ -107,6 +108,7 @@ interface MessagesTimelineProps {
   revertTurnCountByUserMessageId: Map<MessageId, number>;
   onRevertUserMessage: (messageId: MessageId) => void;
   isRevertingCheckpoint: boolean;
+  providerSupportsRollback?: boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   activeThreadEnvironmentId: EnvironmentId;
   markdownCwd: string | undefined;
@@ -135,6 +137,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   revertTurnCountByUserMessageId,
   onRevertUserMessage,
   isRevertingCheckpoint,
+  providerSupportsRollback = true,
   onImageExpand,
   activeThreadEnvironmentId,
   markdownCwd,
@@ -197,6 +200,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       activeTurnId: activeTurnId ?? null,
       isWorking,
       isRevertingCheckpoint,
+      providerSupportsRollback,
       completionSummary,
       timestampFormat,
       routeThreadKey,
@@ -213,6 +217,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       activeTurnId,
       isWorking,
       isRevertingCheckpoint,
+      providerSupportsRollback,
       completionSummary,
       timestampFormat,
       routeThreadKey,
@@ -354,7 +359,7 @@ function TimelineRowContent({ row }: { row: TimelineRow }) {
                     {displayedUserMessage.copyText && (
                       <MessageCopyButton text={displayedUserMessage.copyText} />
                     )}
-                    {canRevertAgentWork && (
+                    {canRevertAgentWork && ctx.providerSupportsRollback && (
                       <Button
                         type="button"
                         size="xs"

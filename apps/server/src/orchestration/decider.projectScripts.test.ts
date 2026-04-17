@@ -203,6 +203,104 @@ describe("decider project scripts", () => {
     });
   });
 
+  it("applies runtime mode from thread.turn.start before requesting the provider turn", async () => {
+    const now = new Date().toISOString();
+    const initial = createEmptyReadModel(now);
+    const withProject = await Effect.runPromise(
+      projectEvent(initial, {
+        sequence: 1,
+        eventId: asEventId("evt-project-create-runtime-turn"),
+        aggregateKind: "project",
+        aggregateId: asProjectId("project-runtime-turn"),
+        type: "project.created",
+        occurredAt: now,
+        commandId: CommandId.make("cmd-project-create-runtime-turn"),
+        causationEventId: null,
+        correlationId: CommandId.make("cmd-project-create-runtime-turn"),
+        metadata: {},
+        payload: {
+          projectId: asProjectId("project-runtime-turn"),
+          title: "Project",
+          workspaceRoot: "/tmp/project",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      }),
+    );
+    const readModel = await Effect.runPromise(
+      projectEvent(withProject, {
+        sequence: 2,
+        eventId: asEventId("evt-thread-create-runtime-turn"),
+        aggregateKind: "thread",
+        aggregateId: ThreadId.make("thread-runtime-turn"),
+        type: "thread.created",
+        occurredAt: now,
+        commandId: CommandId.make("cmd-thread-create-runtime-turn"),
+        causationEventId: null,
+        correlationId: CommandId.make("cmd-thread-create-runtime-turn"),
+        metadata: {},
+        payload: {
+          threadId: ThreadId.make("thread-runtime-turn"),
+          projectId: asProjectId("project-runtime-turn"),
+          title: "Thread",
+          modelSelection: {
+            provider: "everyCode",
+            model: "gpt-5.4",
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      }),
+    );
+
+    const result = await Effect.runPromise(
+      decideOrchestrationCommand({
+        command: {
+          type: "thread.turn.start",
+          commandId: CommandId.make("cmd-turn-start-runtime-turn"),
+          threadId: ThreadId.make("thread-runtime-turn"),
+          message: {
+            messageId: asMessageId("message-runtime-turn"),
+            role: "user",
+            text: "touch a file",
+            attachments: [],
+          },
+          modelSelection: {
+            provider: "everyCode",
+            model: "gpt-5.4",
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        },
+        readModel,
+      }),
+    );
+
+    const events = Array.isArray(result) ? result : [result];
+    expect(events.map((event) => event.type)).toEqual([
+      "thread.runtime-mode-set",
+      "thread.message-sent",
+      "thread.turn-start-requested",
+    ]);
+    const runtimeModeSet = events[0];
+    expect(runtimeModeSet?.payload).toMatchObject({
+      threadId: ThreadId.make("thread-runtime-turn"),
+      runtimeMode: "approval-required",
+    });
+    const turnStart = events[2];
+    expect(turnStart?.payload).toMatchObject({
+      threadId: ThreadId.make("thread-runtime-turn"),
+      runtimeMode: "approval-required",
+    });
+  });
+
   it("emits thread.runtime-mode-set from thread.runtime-mode.set", async () => {
     const now = new Date().toISOString();
     const initial = createEmptyReadModel(now);

@@ -20,6 +20,8 @@ const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const RuntimeEventRawSource = Schema.Literals([
   "codex.app-server.notification",
   "codex.app-server.request",
+  "everyCode.app-server.notification",
+  "everyCode.app-server.request",
   "codex.eventmsg",
   "claude.sdk.message",
   "claude.sdk.permission",
@@ -187,6 +189,7 @@ const ProviderRuntimeEventType = Schema.Literals([
   "config.warning",
   "deprecation.notice",
   "files.persisted",
+  "runtime.info",
   "runtime.warning",
   "runtime.error",
 ]);
@@ -237,6 +240,7 @@ const ModelReroutedType = Schema.Literal("model.rerouted");
 const ConfigWarningType = Schema.Literal("config.warning");
 const DeprecationNoticeType = Schema.Literal("deprecation.notice");
 const FilesPersistedType = Schema.Literal("files.persisted");
+const RuntimeInfoType = Schema.Literal("runtime.info");
 const RuntimeWarningType = Schema.Literal("runtime.warning");
 const RuntimeErrorType = Schema.Literal("runtime.error");
 
@@ -580,6 +584,12 @@ const FilesPersistedPayload = Schema.Struct({
   ),
 });
 export type FilesPersistedPayload = typeof FilesPersistedPayload.Type;
+
+const RuntimeInfoPayload = Schema.Struct({
+  message: TrimmedNonEmptyStringSchema,
+  detail: Schema.optional(Schema.Unknown),
+});
+export type RuntimeInfoPayload = typeof RuntimeInfoPayload.Type;
 
 const RuntimeWarningPayload = Schema.Struct({
   message: TrimmedNonEmptyStringSchema,
@@ -926,6 +936,13 @@ const ProviderRuntimeFilesPersistedEvent = Schema.Struct({
 });
 export type ProviderRuntimeFilesPersistedEvent = typeof ProviderRuntimeFilesPersistedEvent.Type;
 
+const ProviderRuntimeInfoEvent = Schema.Struct({
+  ...ProviderRuntimeEventBase.fields,
+  type: RuntimeInfoType,
+  payload: RuntimeInfoPayload,
+});
+export type ProviderRuntimeInfoEvent = typeof ProviderRuntimeInfoEvent.Type;
+
 const ProviderRuntimeWarningEvent = Schema.Struct({
   ...ProviderRuntimeEventBase.fields,
   type: RuntimeWarningType,
@@ -986,6 +1003,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeConfigWarningEvent,
   ProviderRuntimeDeprecationNoticeEvent,
   ProviderRuntimeFilesPersistedEvent,
+  ProviderRuntimeInfoEvent,
   ProviderRuntimeWarningEvent,
   ProviderRuntimeErrorEvent,
 ]);

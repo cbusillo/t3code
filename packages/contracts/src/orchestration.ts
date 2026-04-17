@@ -1,5 +1,5 @@
 import { Effect, Option, Schema, SchemaIssue, Struct } from "effect";
-import { ClaudeModelOptions, CodexModelOptions } from "./model.ts";
+import { ClaudeModelOptions, CodexModelOptions, EveryCodeModelOptions } from "./model.ts";
 import { RepositoryIdentity } from "./environment.ts";
 import {
   ApprovalRequestId,
@@ -25,7 +25,7 @@ export const ORCHESTRATION_WS_METHODS = {
   subscribeThread: "orchestration.subscribeThread",
 } as const;
 
-export const ProviderKind = Schema.Literals(["codex", "claudeAgent"]);
+export const ProviderKind = Schema.Literals(["codex", "claudeAgent", "everyCode"]);
 export type ProviderKind = typeof ProviderKind.Type;
 export const ProviderApprovalPolicy = Schema.Literals([
   "untrusted",
@@ -57,7 +57,18 @@ export const ClaudeModelSelection = Schema.Struct({
 });
 export type ClaudeModelSelection = typeof ClaudeModelSelection.Type;
 
-export const ModelSelection = Schema.Union([CodexModelSelection, ClaudeModelSelection]);
+export const EveryCodeModelSelection = Schema.Struct({
+  provider: Schema.Literal("everyCode"),
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(EveryCodeModelOptions),
+});
+export type EveryCodeModelSelection = typeof EveryCodeModelSelection.Type;
+
+export const ModelSelection = Schema.Union([
+  CodexModelSelection,
+  ClaudeModelSelection,
+  EveryCodeModelSelection,
+]);
 export type ModelSelection = typeof ModelSelection.Type;
 
 export const RuntimeMode = Schema.Literals([
@@ -243,6 +254,17 @@ export const OrchestrationThreadActivityTone = Schema.Literals([
   "error",
 ]);
 export type OrchestrationThreadActivityTone = typeof OrchestrationThreadActivityTone.Type;
+
+export const ProviderNativeActivityPayload = Schema.Struct({
+  provider: ProviderKind,
+  eventType: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  tone: OrchestrationThreadActivityTone,
+  detail: Schema.optional(Schema.String),
+  itemType: Schema.optional(TrimmedNonEmptyString),
+  data: Schema.optional(Schema.Unknown),
+});
+export type ProviderNativeActivityPayload = typeof ProviderNativeActivityPayload.Type;
 
 export const OrchestrationThreadActivity = Schema.Struct({
   id: EventId,

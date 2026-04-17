@@ -1,6 +1,7 @@
 import { ServerSettings, type ServerSettingsPatch } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { deepMerge } from "./Struct.ts";
+import { buildModelSelection } from "./model.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 
 const ServerSettingsJson = fromLenientJson(ServerSettings);
@@ -63,10 +64,10 @@ export function applyServerSettingsPatch(
 
   return {
     ...next,
-    textGenerationModelSelection: {
-      provider: selectionPatch.provider ?? current.textGenerationModelSelection.provider,
-      model: selectionPatch.model ?? current.textGenerationModelSelection.model,
-      ...(selectionPatch.options ? { options: selectionPatch.options } : {}),
-    },
+    textGenerationModelSelection: buildModelSelection(
+      selectionPatch.provider ?? current.textGenerationModelSelection.provider,
+      selectionPatch.model ?? current.textGenerationModelSelection.model,
+      selectionPatch.options,
+    ),
   };
 }

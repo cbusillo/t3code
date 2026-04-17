@@ -2181,6 +2181,143 @@ const engineLayer = it.layer(
   ),
 );
 
+const everyCodePlanProjectionLayer = OrchestrationProjectionPipelineLive.pipe(
+  Layer.provideMerge(OrchestrationEventStoreLive),
+  Layer.provideMerge(SqlitePersistenceMemory),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-projection-pipeline-every-code-plan-",
+    }),
+  ),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const appendEveryCodeMultiMessageTurnPrelude = <E, R>(input: {
+  readonly appendAndProject: (
+    event: Parameters<(typeof OrchestrationEventStore)["Service"]["append"]>[0],
+  ) => Effect.Effect<unknown, E, R>;
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly requestedAt: string;
+  readonly firstAssistantAt: string;
+  readonly secondAssistantAt: string;
+}) =>
+  Effect.gen(function* () {
+    yield* input.appendAndProject({
+      type: "project.created",
+      eventId: EventId.make("evt-every-code-plan-1"),
+      aggregateKind: "project",
+      aggregateId: ProjectId.make("project-every-code-plan"),
+      occurredAt: input.requestedAt,
+      commandId: CommandId.make("cmd-every-code-plan-1"),
+      causationEventId: null,
+      correlationId: CorrelationId.make("cmd-every-code-plan-1"),
+      metadata: {},
+      payload: {
+        projectId: ProjectId.make("project-every-code-plan"),
+        title: "Every Code Project",
+        workspaceRoot: "/tmp/project-every-code-plan",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: input.requestedAt,
+        updatedAt: input.requestedAt,
+      },
+    });
+
+    yield* input.appendAndProject({
+      type: "thread.created",
+      eventId: EventId.make("evt-every-code-plan-2"),
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.requestedAt,
+      commandId: CommandId.make("cmd-every-code-plan-2"),
+      causationEventId: null,
+      correlationId: CorrelationId.make("cmd-every-code-plan-2"),
+      metadata: {},
+      payload: {
+        threadId: input.threadId,
+        projectId: ProjectId.make("project-every-code-plan"),
+        title: "Every Code thread",
+        modelSelection: {
+          provider: "everyCode",
+          model: "gpt-5.4",
+        },
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt: input.requestedAt,
+        updatedAt: input.requestedAt,
+      },
+    });
+
+    yield* input.appendAndProject({
+      type: "thread.turn-start-requested",
+      eventId: EventId.make("evt-every-code-plan-3"),
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.requestedAt,
+      commandId: CommandId.make("cmd-every-code-plan-3"),
+      causationEventId: null,
+      correlationId: CorrelationId.make("cmd-every-code-plan-3"),
+      metadata: {},
+      payload: {
+        threadId: input.threadId,
+        messageId: MessageId.make("message-every-code-plan-user"),
+        modelSelection: {
+          provider: "everyCode",
+          model: "gpt-5.4",
+        },
+        interactionMode: "plan",
+        titleSeed: "Verify Every Code plan mode",
+        createdAt: input.requestedAt,
+      },
+    });
+
+    yield* input.appendAndProject({
+      type: "thread.message-sent",
+      eventId: EventId.make("evt-every-code-plan-4"),
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.firstAssistantAt,
+      commandId: CommandId.make("cmd-every-code-plan-4"),
+      causationEventId: null,
+      correlationId: CorrelationId.make("cmd-every-code-plan-4"),
+      metadata: {},
+      payload: {
+        threadId: input.threadId,
+        messageId: MessageId.make("assistant-every-code-plan-1"),
+        role: "assistant",
+        text: "Using the plan skill here.",
+        turnId: input.turnId,
+        streaming: false,
+        createdAt: input.firstAssistantAt,
+        updatedAt: input.firstAssistantAt,
+      },
+    });
+
+    yield* input.appendAndProject({
+      type: "thread.message-sent",
+      eventId: EventId.make("evt-every-code-plan-5"),
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.secondAssistantAt,
+      commandId: CommandId.make("cmd-every-code-plan-5"),
+      causationEventId: null,
+      correlationId: CorrelationId.make("cmd-every-code-plan-5"),
+      metadata: {},
+      payload: {
+        threadId: input.threadId,
+        messageId: MessageId.make("assistant-every-code-plan-2"),
+        role: "assistant",
+        text: "I found the key tension.",
+        turnId: input.turnId,
+        streaming: false,
+        createdAt: input.secondAssistantAt,
+        updatedAt: input.secondAssistantAt,
+      },
+    });
+  });
+
 engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
   it.effect("projects dispatched engine events immediately", () =>
     Effect.gen(function* () {
@@ -2278,3 +2415,199 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
     }),
   );
 });
+
+it.effect(
+  "keeps pending Every Code turns running across non-streaming assistant messages until the session returns ready",
+  () =>
+    Effect.gen(function* () {
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const eventStore = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
+        eventStore
+          .append(event)
+          .pipe(Effect.flatMap((savedEvent) => projectionPipeline.projectEvent(savedEvent)));
+      const threadId = ThreadId.make("thread-every-code-plan");
+      const turnId = TurnId.make("turn-every-code-plan-1");
+      const requestedAt = "2026-04-17T00:17:47.855Z";
+      const firstAssistantAt = "2026-04-17T00:17:53.942Z";
+      const secondAssistantAt = "2026-04-17T00:18:01.671Z";
+      const completedAt = "2026-04-17T00:19:24.716Z";
+
+      yield* appendEveryCodeMultiMessageTurnPrelude({
+        appendAndProject,
+        threadId,
+        turnId,
+        requestedAt,
+        firstAssistantAt,
+        secondAssistantAt,
+      });
+
+      const runningRows = yield* sql<{
+        readonly turnId: string;
+        readonly pendingMessageId: string | null;
+        readonly assistantMessageId: string | null;
+        readonly state: string;
+        readonly completedAt: string | null;
+      }>`
+        SELECT
+          turn_id AS "turnId",
+          pending_message_id AS "pendingMessageId",
+          assistant_message_id AS "assistantMessageId",
+          state,
+          completed_at AS "completedAt"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(runningRows, [
+        {
+          turnId: "turn-every-code-plan-1",
+          pendingMessageId: "message-every-code-plan-user",
+          assistantMessageId: "assistant-every-code-plan-2",
+          state: "running",
+          completedAt: null,
+        },
+      ]);
+
+      const pendingRowsBeforeReady = yield* sql<{ readonly threadId: string }>`
+        SELECT thread_id AS "threadId"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id IS NULL
+          AND state = 'pending'
+      `;
+      assert.deepEqual(pendingRowsBeforeReady, []);
+
+      yield* appendAndProject({
+        type: "thread.session-set",
+        eventId: EventId.make("evt-every-code-plan-6"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: completedAt,
+        commandId: CommandId.make("cmd-every-code-plan-6"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-every-code-plan-6"),
+        metadata: {},
+        payload: {
+          threadId,
+          session: {
+            threadId,
+            status: "ready",
+            providerName: "everyCode",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: completedAt,
+          },
+        },
+      });
+
+      const completedRows = yield* sql<{
+        readonly turnId: string;
+        readonly pendingMessageId: string | null;
+        readonly assistantMessageId: string | null;
+        readonly state: string;
+        readonly completedAt: string | null;
+      }>`
+        SELECT
+          turn_id AS "turnId",
+          pending_message_id AS "pendingMessageId",
+          assistant_message_id AS "assistantMessageId",
+          state,
+          completed_at AS "completedAt"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(completedRows, [
+        {
+          turnId: "turn-every-code-plan-1",
+          pendingMessageId: "message-every-code-plan-user",
+          assistantMessageId: "assistant-every-code-plan-2",
+          state: "completed",
+          completedAt,
+        },
+      ]);
+    }).pipe(Effect.provide(everyCodePlanProjectionLayer)),
+);
+
+it.effect(
+  "settles pending Every Code turns as error when the session returns error after non-streaming assistant messages",
+  () =>
+    Effect.gen(function* () {
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const eventStore = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
+        eventStore
+          .append(event)
+          .pipe(Effect.flatMap((savedEvent) => projectionPipeline.projectEvent(savedEvent)));
+      const threadId = ThreadId.make("thread-every-code-plan-error");
+      const turnId = TurnId.make("turn-every-code-plan-error-1");
+      const requestedAt = "2026-04-17T00:21:47.855Z";
+      const firstAssistantAt = "2026-04-17T00:21:53.942Z";
+      const secondAssistantAt = "2026-04-17T00:22:01.671Z";
+      const failedAt = "2026-04-17T00:23:24.716Z";
+
+      yield* appendEveryCodeMultiMessageTurnPrelude({
+        appendAndProject,
+        threadId,
+        turnId,
+        requestedAt,
+        firstAssistantAt,
+        secondAssistantAt,
+      });
+
+      yield* appendAndProject({
+        type: "thread.session-set",
+        eventId: EventId.make("evt-every-code-plan-error-6"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: failedAt,
+        commandId: CommandId.make("cmd-every-code-plan-error-6"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-every-code-plan-error-6"),
+        metadata: {},
+        payload: {
+          threadId,
+          session: {
+            threadId,
+            status: "error",
+            providerName: "everyCode",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "Every Code runtime interrupted.",
+            updatedAt: failedAt,
+          },
+        },
+      });
+
+      const erroredRows = yield* sql<{
+        readonly turnId: string;
+        readonly pendingMessageId: string | null;
+        readonly assistantMessageId: string | null;
+        readonly state: string;
+        readonly completedAt: string | null;
+      }>`
+        SELECT
+          turn_id AS "turnId",
+          pending_message_id AS "pendingMessageId",
+          assistant_message_id AS "assistantMessageId",
+          state,
+          completed_at AS "completedAt"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(erroredRows, [
+        {
+          turnId: "turn-every-code-plan-error-1",
+          pendingMessageId: "message-every-code-plan-user",
+          assistantMessageId: "assistant-every-code-plan-2",
+          state: "error",
+          completedAt: failedAt,
+        },
+      ]);
+    }).pipe(Effect.provide(everyCodePlanProjectionLayer)),
+);

@@ -3,6 +3,7 @@ import {
   type ChatAttachment,
   type OrchestrationEvent,
   ThreadId,
+  TurnId,
 } from "@t3tools/contracts";
 import { Effect, FileSystem, Layer, Option, Path, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -955,6 +956,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
     const applyThreadTurnsProjection: ProjectorDefinition["apply"] = Effect.fn(
       "applyThreadTurnsProjection",
     )(function* (event, _attachmentSideEffects) {
+      const deletePendingTurnStart = (threadId: ThreadId) =>
+        projectionTurnRepository.deletePendingTurnStartByThreadId({ threadId });
+
       switch (event.type) {
         case "thread.turn-start-requested": {
           yield* projectionTurnRepository.replacePendingTurnStart({
@@ -970,6 +974,40 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         case "thread.session-set": {
           const turnId = event.payload.session.activeTurnId;
           if (turnId === null || event.payload.session.status !== "running") {
+            if (
+              turnId === null &&
+              (event.payload.session.status === "ready" || event.payload.session.status === "error")
+            ) {
+              const existingTurns = yield* projectionTurnRepository.listByThreadId({
+                threadId: event.payload.threadId,
+              });
+              const pendingOrRunningTurn = existingTurns.toReversed().find(
+                (
+                  row,
+                ): row is typeof row & {
+                  readonly turnId: TurnId;
+                } => row.turnId !== null && (row.state === "pending" || row.state === "running"),
+              );
+
+              if (pendingOrRunningTurn) {
+                yield* projectionTurnRepository.upsertByTurnId({
+                  turnId: pendingOrRunningTurn.turnId,
+                  threadId: pendingOrRunningTurn.threadId,
+                  pendingMessageId: pendingOrRunningTurn.pendingMessageId,
+                  sourceProposedPlanThreadId: pendingOrRunningTurn.sourceProposedPlanThreadId,
+                  sourceProposedPlanId: pendingOrRunningTurn.sourceProposedPlanId,
+                  assistantMessageId: pendingOrRunningTurn.assistantMessageId,
+                  state: event.payload.session.status === "error" ? "error" : "completed",
+                  requestedAt: pendingOrRunningTurn.requestedAt,
+                  startedAt: pendingOrRunningTurn.startedAt ?? event.payload.session.updatedAt,
+                  completedAt: event.payload.session.updatedAt,
+                  checkpointTurnCount: pendingOrRunningTurn.checkpointTurnCount,
+                  checkpointRef: pendingOrRunningTurn.checkpointRef,
+                  checkpointStatus: pendingOrRunningTurn.checkpointStatus,
+                  checkpointFiles: pendingOrRunningTurn.checkpointFiles,
+                });
+              }
+            }
             return;
           }
 
@@ -1041,9 +1079,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             });
           }
 
-          yield* projectionTurnRepository.deletePendingTurnStartByThreadId({
-            threadId: event.payload.threadId,
-          });
+          yield* deletePendingTurnStart(event.payload.threadId);
           return;
         }
 
@@ -1051,45 +1087,93 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           if (event.payload.turnId === null || event.payload.role !== "assistant") {
             return;
           }
+          const pendingTurnStart = yield* projectionTurnRepository.getPendingTurnStartByThreadId({
+            threadId: event.payload.threadId,
+          });
           const existingTurn = yield* projectionTurnRepository.getByTurnId({
             threadId: event.payload.threadId,
             turnId: event.payload.turnId,
           });
           if (Option.isSome(existingTurn)) {
+            const nextState = (() => {
+              switch (existingTurn.value.state) {
+                case "completed":
+                case "error":
+                case "interrupted":
+                  return existingTurn.value.state;
+                case "pending":
+                case "running":
+                  return event.payload.streaming ? "running" : "running";
+              }
+            })();
             yield* projectionTurnRepository.upsertByTurnId({
               ...existingTurn.value,
+              pendingMessageId:
+                existingTurn.value.pendingMessageId ??
+                (Option.isSome(pendingTurnStart) ? pendingTurnStart.value.messageId : null),
+              sourceProposedPlanThreadId:
+                existingTurn.value.sourceProposedPlanThreadId ??
+                (Option.isSome(pendingTurnStart)
+                  ? pendingTurnStart.value.sourceProposedPlanThreadId
+                  : null),
+              sourceProposedPlanId:
+                existingTurn.value.sourceProposedPlanId ??
+                (Option.isSome(pendingTurnStart)
+                  ? pendingTurnStart.value.sourceProposedPlanId
+                  : null),
               assistantMessageId: event.payload.messageId,
-              state: event.payload.streaming
-                ? existingTurn.value.state
-                : existingTurn.value.state === "interrupted"
-                  ? "interrupted"
-                  : existingTurn.value.state === "error"
-                    ? "error"
-                    : "completed",
-              completedAt: event.payload.streaming
-                ? existingTurn.value.completedAt
-                : (existingTurn.value.completedAt ?? event.payload.updatedAt),
-              startedAt: existingTurn.value.startedAt ?? event.payload.createdAt,
-              requestedAt: existingTurn.value.requestedAt ?? event.payload.createdAt,
+              state: nextState,
+              completedAt:
+                nextState === "completed" || nextState === "error" || nextState === "interrupted"
+                  ? (existingTurn.value.completedAt ?? event.payload.updatedAt)
+                  : null,
+              startedAt:
+                existingTurn.value.startedAt ??
+                (Option.isSome(pendingTurnStart)
+                  ? pendingTurnStart.value.requestedAt
+                  : event.payload.createdAt),
+              requestedAt:
+                existingTurn.value.requestedAt ??
+                (Option.isSome(pendingTurnStart)
+                  ? pendingTurnStart.value.requestedAt
+                  : event.payload.createdAt),
             });
+            if (Option.isSome(pendingTurnStart)) {
+              yield* deletePendingTurnStart(event.payload.threadId);
+            }
             return;
           }
+          const state =
+            event.payload.streaming || Option.isSome(pendingTurnStart) ? "running" : "completed";
           yield* projectionTurnRepository.upsertByTurnId({
             turnId: event.payload.turnId,
             threadId: event.payload.threadId,
-            pendingMessageId: null,
-            sourceProposedPlanThreadId: null,
-            sourceProposedPlanId: null,
+            pendingMessageId: Option.isSome(pendingTurnStart)
+              ? pendingTurnStart.value.messageId
+              : null,
+            sourceProposedPlanThreadId: Option.isSome(pendingTurnStart)
+              ? pendingTurnStart.value.sourceProposedPlanThreadId
+              : null,
+            sourceProposedPlanId: Option.isSome(pendingTurnStart)
+              ? pendingTurnStart.value.sourceProposedPlanId
+              : null,
             assistantMessageId: event.payload.messageId,
-            state: event.payload.streaming ? "running" : "completed",
-            requestedAt: event.payload.createdAt,
-            startedAt: event.payload.createdAt,
-            completedAt: event.payload.streaming ? null : event.payload.updatedAt,
+            state,
+            requestedAt: Option.isSome(pendingTurnStart)
+              ? pendingTurnStart.value.requestedAt
+              : event.payload.createdAt,
+            startedAt: Option.isSome(pendingTurnStart)
+              ? pendingTurnStart.value.requestedAt
+              : event.payload.createdAt,
+            completedAt: state === "completed" ? event.payload.updatedAt : null,
             checkpointTurnCount: null,
             checkpointRef: null,
             checkpointStatus: null,
             checkpointFiles: [],
           });
+          if (Option.isSome(pendingTurnStart)) {
+            yield* deletePendingTurnStart(event.payload.threadId);
+          }
           return;
         }
 

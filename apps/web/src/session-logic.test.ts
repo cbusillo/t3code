@@ -654,6 +654,40 @@ describe("deriveWorkLogEntries", () => {
     expect(entries[0]?.tone).toBe("error");
   });
 
+  it("renders provider-native activities as work log entries", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "provider-native-files",
+        createdAt: "2026-02-23T00:00:04.000Z",
+        kind: "provider.activity",
+        summary: "Files persisted",
+        tone: "error",
+        payload: {
+          provider: "claudeAgent",
+          eventType: "files.persisted",
+          label: "Files persisted",
+          tone: "error",
+          detail: "1 file persisted; 1 failed\nsrc/provider.ts\nsrc/broken.ts: Permission denied",
+          itemType: "file_change",
+          data: {
+            files: [{ filename: "src/provider.ts", fileId: "file-1" }],
+            failed: [{ filename: "src/broken.ts", error: "Permission denied" }],
+          },
+        },
+      }),
+    ];
+
+    const [entry] = deriveWorkLogEntries(activities, undefined);
+    expect(entry).toMatchObject({
+      id: "provider-native-files",
+      label: "Files persisted",
+      tone: "error",
+      detail: "1 file persisted; 1 failed\nsrc/provider.ts\nsrc/broken.ts: Permission denied",
+      itemType: "file_change",
+      changedFiles: ["src/provider.ts"],
+    });
+  });
+
   it("filters by turn id when provided", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({ id: "turn-1", turnId: "turn-1", summary: "Tool call", kind: "tool.started" }),
@@ -1326,17 +1360,24 @@ describe("deriveActiveWorkStartedAt", () => {
 });
 
 describe("PROVIDER_OPTIONS", () => {
-  it("advertises Claude as available while keeping Cursor as a placeholder", () => {
+  it("advertises Every Code alongside Codex and Claude while keeping Cursor as a placeholder", () => {
     const claude = PROVIDER_OPTIONS.find((option) => option.value === "claudeAgent");
+    const everyCode = PROVIDER_OPTIONS.find((option) => option.value === "everyCode");
     const cursor = PROVIDER_OPTIONS.find((option) => option.value === "cursor");
     expect(PROVIDER_OPTIONS).toEqual([
       { value: "codex", label: "Codex", available: true },
       { value: "claudeAgent", label: "Claude", available: true },
+      { value: "everyCode", label: "Every Code", available: true },
       { value: "cursor", label: "Cursor", available: false },
     ]);
     expect(claude).toEqual({
       value: "claudeAgent",
       label: "Claude",
+      available: true,
+    });
+    expect(everyCode).toEqual({
+      value: "everyCode",
+      label: "Every Code",
       available: true,
     });
     expect(cursor).toEqual({

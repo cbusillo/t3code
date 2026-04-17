@@ -2,9 +2,13 @@ import * as nodePath from "node:path";
 import { type ServerProvider, ServerProvider as ServerProviderSchema } from "@t3tools/contracts";
 import { Cause, Effect, FileSystem, Path, Schema } from "effect";
 
-export const PROVIDER_CACHE_IDS = ["codex", "claudeAgent"] as const satisfies ReadonlyArray<
-  ServerProvider["provider"]
->;
+import { getServerProviderCapabilities } from "./providerCapabilities.ts";
+
+export const PROVIDER_CACHE_IDS = [
+  "codex",
+  "claudeAgent",
+  "everyCode",
+] as const satisfies ReadonlyArray<ServerProvider["provider"]>;
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -41,6 +45,10 @@ export const hydrateCachedProvider = (input: {
     status: input.cachedProvider.status,
     auth: input.cachedProvider.auth,
     checkedAt: input.cachedProvider.checkedAt,
+    capabilities: getServerProviderCapabilities(
+      input.cachedProvider.provider,
+      input.cachedProvider.capabilities ?? input.fallbackProvider.capabilities,
+    ),
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,
   };

@@ -30,6 +30,13 @@ export interface ProviderAdapterCapabilities {
    * Declares whether changing the model on an existing session is supported.
    */
   readonly sessionModelSwitch: ProviderSessionModelSwitchMode;
+
+  /**
+   * Declares whether provider-backed conversation rollback is supported.
+   * When omitted, callers should assume rollback is supported for compatibility
+   * with older adapters.
+   */
+  readonly conversationRollback?: "supported" | "unsupported";
 }
 
 export interface ProviderThreadTurnSnapshot {

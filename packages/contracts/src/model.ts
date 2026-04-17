@@ -2,18 +2,36 @@ import { Schema } from "effect";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import type { ProviderKind } from "./orchestration.ts";
 
-export const CodexReasoningEffort = Schema.Literals(["xhigh", "high", "medium", "low"]);
+export const CODEX_REASONING_EFFORT_OPTIONS = ["xhigh", "high", "medium", "low"] as const;
+export const CodexReasoningEffort = Schema.Literals(CODEX_REASONING_EFFORT_OPTIONS);
 export type CodexReasoningEffort = typeof CodexReasoningEffort.Type;
-export const ClaudeAgentEffort = Schema.Literals([
+
+export const EVERY_CODE_REASONING_EFFORT_OPTIONS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
+export const EveryCodeReasoningEffort = Schema.Literals(EVERY_CODE_REASONING_EFFORT_OPTIONS);
+export type EveryCodeReasoningEffort = typeof EveryCodeReasoningEffort.Type;
+
+export const CLAUDE_AGENT_EFFORT_OPTIONS = [
   "low",
   "medium",
   "high",
   "xhigh",
   "max",
   "ultrathink",
-]);
+] as const;
+export const ClaudeAgentEffort = Schema.Literals(CLAUDE_AGENT_EFFORT_OPTIONS);
 export type ClaudeAgentEffort = typeof ClaudeAgentEffort.Type;
-export type ProviderReasoningEffort = CodexReasoningEffort | ClaudeAgentEffort;
+
+export type ProviderReasoningEffort =
+  | CodexReasoningEffort
+  | EveryCodeReasoningEffort
+  | ClaudeAgentEffort;
 
 export const CodexModelOptions = Schema.Struct({
   reasoningEffort: Schema.optional(CodexReasoningEffort),
@@ -29,9 +47,15 @@ export const ClaudeModelOptions = Schema.Struct({
 });
 export type ClaudeModelOptions = typeof ClaudeModelOptions.Type;
 
+export const EveryCodeModelOptions = Schema.Struct({
+  reasoningEffort: Schema.optional(EveryCodeReasoningEffort),
+});
+export type EveryCodeModelOptions = typeof EveryCodeModelOptions.Type;
+
 export const ProviderModelOptions = Schema.Struct({
   codex: Schema.optional(CodexModelOptions),
   claudeAgent: Schema.optional(ClaudeModelOptions),
+  everyCode: Schema.optional(EveryCodeModelOptions),
 });
 export type ProviderModelOptions = typeof ProviderModelOptions.Type;
 
@@ -61,6 +85,7 @@ export type ModelCapabilities = typeof ModelCapabilities.Type;
 export const DEFAULT_MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
   codex: "gpt-5.4",
   claudeAgent: "claude-sonnet-4-6",
+  everyCode: "gpt-5.4",
 };
 
 export const DEFAULT_MODEL = DEFAULT_MODEL_BY_PROVIDER.codex;
@@ -69,6 +94,7 @@ export const DEFAULT_MODEL = DEFAULT_MODEL_BY_PROVIDER.codex;
 export const DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
   codex: "gpt-5.4-mini",
   claudeAgent: "claude-haiku-4-5",
+  everyCode: "gpt-5.4-mini",
 };
 
 export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string, string>> = {
@@ -96,6 +122,11 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string,
     "claude-haiku-4.5": "claude-haiku-4-5",
     "claude-haiku-4-5-20251001": "claude-haiku-4-5",
   },
+  everyCode: {
+    "5.4": "gpt-5.4",
+    "5.3": "gpt-5.3-codex",
+    "gpt-5.3": "gpt-5.3-codex",
+  },
 };
 
 // ── Provider display names ────────────────────────────────────────────
@@ -103,4 +134,5 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string,
 export const PROVIDER_DISPLAY_NAMES: Record<ProviderKind, string> = {
   codex: "Codex",
   claudeAgent: "Claude",
+  everyCode: "Every Code",
 };
