@@ -534,13 +534,13 @@ const WorkGroupSection = memo(function WorkGroupSection({
   groupedEntries: Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"];
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const hasOverflow = groupedEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES;
+  const onlyToolEntries = groupedEntries.every((entry) => entry.tone === "tool");
+  const hasOverflow = !onlyToolEntries && groupedEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES;
   const visibleEntries =
     hasOverflow && !isExpanded
       ? groupedEntries.slice(-MAX_VISIBLE_WORK_LOG_ENTRIES)
       : groupedEntries;
   const hiddenCount = groupedEntries.length - visibleEntries.length;
-  const onlyToolEntries = groupedEntries.every((entry) => entry.tone === "tool");
   const showHeader = hasOverflow || !onlyToolEntries;
   const groupLabel = onlyToolEntries ? "Tool calls" : "Work log";
 
@@ -936,7 +936,15 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
   const heading = toolWorkEntryHeading(workEntry);
   const preview = workEntryPreview(workEntry);
   const rawCommand = workEntryRawCommand(workEntry);
-  const displayText = preview ? `${heading} - ${preview}` : heading;
+  const inlineCommand = workEntry.command?.trim() ?? null;
+  const inlineRawCommand = rawCommand?.trim() ?? null;
+  const previewText =
+    inlineCommand && preview === inlineCommand
+      ? null
+      : inlineCommand && workEntry.detail?.trim() === inlineCommand
+        ? null
+        : preview;
+  const displayText = previewText ? `${heading} - ${previewText}` : heading;
   const hasChangedFiles = (workEntry.changedFiles?.length ?? 0) > 0;
   const previewIsChangedFiles = hasChangedFiles && !workEntry.command && !workEntry.detail;
 
@@ -961,7 +969,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
               <span className={cn("text-foreground/80", workToneClass(workEntry.tone))}>
                 {heading}
               </span>
-              {preview &&
+              {previewText &&
                 (rawCommand ? (
                   <Tooltip>
                     <TooltipTrigger
@@ -970,7 +978,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                       render={
                         <span className="max-w-full cursor-default text-muted-foreground/55 transition-colors hover:text-muted-foreground/75 focus-visible:text-muted-foreground/75">
                           {" "}
-                          - {preview}
+                          - {previewText}
                         </span>
                       }
                     />
@@ -985,12 +993,24 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                     </TooltipPopup>
                   </Tooltip>
                 ) : (
-                  <span className="text-muted-foreground/55"> - {preview}</span>
+                  <span className="text-muted-foreground/55"> - {previewText}</span>
                 ))}
             </p>
           </div>
         </div>
       </div>
+      {inlineCommand && (
+        <div className="mt-1 pl-7">
+          <div className="rounded-md border border-border/55 bg-background/75 px-2 py-1 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all text-foreground/82">
+            {inlineCommand}
+          </div>
+          {inlineRawCommand && inlineRawCommand !== inlineCommand && (
+            <div className="mt-1 rounded-md border border-border/40 bg-background/45 px-2 py-1 font-mono text-[10px] leading-4 whitespace-pre-wrap break-all text-muted-foreground/72">
+              {inlineRawCommand}
+            </div>
+          )}
+        </div>
+      )}
       {hasChangedFiles && !previewIsChangedFiles && (
         <div className="mt-1 flex flex-wrap gap-1 pl-6">
           {workEntry.changedFiles?.slice(0, 4).map((filePath) => (

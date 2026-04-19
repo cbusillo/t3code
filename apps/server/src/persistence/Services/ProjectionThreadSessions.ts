@@ -9,6 +9,7 @@
 import {
   RuntimeMode,
   IsoDateTime,
+  OrchestrationSessionOwner,
   OrchestrationSessionStatus,
   ThreadId,
   TurnId,
@@ -23,6 +24,8 @@ export const ProjectionThreadSession = Schema.Struct({
   status: OrchestrationSessionStatus,
   providerName: Schema.NullOr(Schema.String),
   runtimeMode: RuntimeMode,
+  owner: OrchestrationSessionOwner,
+  tuiResumeCommand: Schema.NullOr(Schema.String),
   activeTurnId: Schema.NullOr(TurnId),
   lastError: Schema.NullOr(Schema.String),
   updatedAt: IsoDateTime,

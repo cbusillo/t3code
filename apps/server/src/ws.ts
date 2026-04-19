@@ -14,6 +14,7 @@ import {
   OrchestrationGetSnapshotError,
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_WS_METHODS,
+  ProjectBrowseDirectoriesError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   OrchestrationReplayEventsError,
@@ -47,6 +48,7 @@ import { ServerRuntimeStartup } from "./serverRuntimeStartup";
 import { ServerSettingsService } from "./serverSettings";
 import { TerminalManager } from "./terminal/Services/Manager";
 import { WorkspaceEntries } from "./workspace/Services/WorkspaceEntries";
+import { WorkspaceDirectoryBrowser } from "./workspace/Services/WorkspaceDirectoryBrowser";
 import { WorkspaceFileSystem } from "./workspace/Services/WorkspaceFileSystem";
 import { WorkspacePathOutsideRootError } from "./workspace/Services/WorkspacePaths";
 import { ProjectSetupScriptRunner } from "./project/Services/ProjectSetupScriptRunner";
@@ -144,6 +146,7 @@ const makeWsRpcLayer = (currentSessionId: AuthSessionId) =>
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const serverSettings = yield* ServerSettingsService;
       const startup = yield* ServerRuntimeStartup;
+      const workspaceDirectoryBrowser = yield* WorkspaceDirectoryBrowser;
       const workspaceEntries = yield* WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem;
       const projectSetupScriptRunner = yield* ProjectSetupScriptRunner;
@@ -742,6 +745,20 @@ const makeWsRpcLayer = (currentSessionId: AuthSessionId) =>
                 (cause) =>
                   new ProjectSearchEntriesError({
                     message: `Failed to search workspace entries: ${cause.detail}`,
+                    cause,
+                  }),
+              ),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.projectsBrowseDirectories]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.projectsBrowseDirectories,
+            workspaceDirectoryBrowser.browseDirectories(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectBrowseDirectoriesError({
+                    message: `Failed to browse directories: ${cause.detail}`,
                     cause,
                   }),
               ),

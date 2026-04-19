@@ -688,6 +688,40 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("derives audit-friendly command rows from provider-native shell activity", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "provider-native-shell",
+        createdAt: "2026-02-23T00:00:05.000Z",
+        kind: "provider.activity",
+        summary: "shell progress",
+        tone: "tool",
+        payload: {
+          provider: "everyCode",
+          eventType: "tool.progress",
+          label: "shell progress",
+          tone: "tool",
+          detail: "bash -lc 'git status --short'",
+          data: {
+            toolName: "shell",
+            toolUseId: "call-shell-1",
+            summary: "bash -lc 'git status --short'",
+          },
+        },
+      }),
+    ];
+
+    const [entry] = deriveWorkLogEntries(activities, undefined);
+    expect(entry).toMatchObject({
+      id: "provider-native-shell",
+      tone: "tool",
+      itemType: "command_execution",
+      toolTitle: "Ran command",
+      command: "git status --short",
+      rawCommand: "bash -lc 'git status --short'",
+    });
+  });
+
   it("filters by turn id when provided", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({ id: "turn-1", turnId: "turn-1", summary: "Tool call", kind: "tool.started" }),

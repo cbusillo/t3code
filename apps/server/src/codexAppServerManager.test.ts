@@ -470,6 +470,64 @@ describe("startSession", () => {
       manager.stopAll();
     }
   });
+
+  it("preserves startup failures without emitting a synthetic session/closed event", async () => {
+    const manager = new CodexAppServerManager();
+    const events: Array<{ method: string; kind: string; message?: string }> = [];
+    manager.on("event", (event) => {
+      events.push({
+        method: event.method,
+        kind: event.kind,
+        ...(event.message ? { message: event.message } : {}),
+      });
+    });
+
+    const versionCheck = vi
+      .spyOn(
+        manager as unknown as {
+          assertSupportedCodexCliVersion: (input: {
+            binaryPath: string;
+            cwd: string;
+            homePath?: string;
+          }) => void;
+        },
+        "assertSupportedCodexCliVersion",
+      )
+      .mockImplementation(() => {});
+    const sendRequest = vi
+      .spyOn(
+        manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+        "sendRequest",
+      )
+      .mockRejectedValue(new Error("initialize failed"));
+
+    try {
+      await expect(
+        manager.startSession({
+          threadId: asThreadId("thread-1"),
+          provider: "codex",
+          binaryPath: "/usr/bin/true",
+          runtimeMode: "full-access",
+        }),
+      ).rejects.toThrow("initialize failed");
+
+      expect(sendRequest).toHaveBeenCalled();
+      expect(manager.hasSession(asThreadId("thread-1"))).toBe(false);
+      expect(events.map((event) => event.method)).toEqual([
+        "session/connecting",
+        "session/startFailed",
+      ]);
+      expect(events.at(-1)).toEqual({
+        method: "session/startFailed",
+        kind: "error",
+        message: "initialize failed",
+      });
+    } finally {
+      sendRequest.mockRestore();
+      versionCheck.mockRestore();
+      manager.stopAll();
+    }
+  });
 });
 
 describe("sendTurn", () => {

@@ -5,9 +5,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 
 import {
+  assertRequestedPortOffsetAvailable,
   checkPortAvailabilityOnHosts,
   createDevRunnerEnv,
-  findFirstAvailableOffset,
   resolveModePortOffsets,
   resolveOffset,
 } from "./dev-runner.ts";
@@ -91,6 +91,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(env.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD, "0");
         assert.equal(env.T3CODE_LOG_WS_EVENTS, "1");
         assert.equal(env.T3CODE_HOST, "0.0.0.0");
+        assert.equal(env.HOST, "0.0.0.0");
         assert.equal(env.VITE_DEV_SERVER_URL, "http://localhost:7331/");
       }),
     );
@@ -137,6 +138,28 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         });
 
         assert.equal(env.T3CODE_LOG_WS_EVENTS, "0");
+      }),
+    );
+
+    it.effect("preserves an inherited HOST override when no explicit host is provided", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: {
+            HOST: "0.0.0.0",
+          },
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.HOST, "0.0.0.0");
       }),
     );
 
@@ -218,44 +241,87 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
     );
   });
 
-  describe("findFirstAvailableOffset", () => {
-    it.effect("returns the starting offset when required ports are available", () =>
-      Effect.gen(function* () {
-        const offset = yield* findFirstAvailableOffset({
-          startOffset: 0,
-          requireServerPort: true,
-          requireWebPort: true,
-          checkPortAvailability: () => Effect.succeed(true),
-        });
-
-        assert.equal(offset, 0);
+  describe("assertRequestedPortOffsetAvailable", () => {
+    it.effect("accepts the requested offset when required ports are available", () =>
+      assertRequestedPortOffsetAvailable({
+        mode: "dev",
+        offset: 0,
+        explicitServerPort: undefined,
+        explicitDevUrl: undefined,
+        checkPortAvailability: () => Effect.succeed(true),
       }),
     );
 
-    it.effect("advances until all required ports are available", () =>
+    it.effect("fails instead of silently shifting offsets", () =>
       Effect.gen(function* () {
-        const taken = new Set([13773, 5733, 13774, 5734]);
-        const offset = yield* findFirstAvailableOffset({
-          startOffset: 0,
-          requireServerPort: true,
-          requireWebPort: true,
-          checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
-        });
+        const taken = new Set([13773, 5733]);
+        const error = yield* Effect.flip(
+          assertRequestedPortOffsetAvailable({
+            mode: "dev",
+            offset: 0,
+            explicitServerPort: undefined,
+            explicitDevUrl: undefined,
+            checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
+          }),
+        );
 
-        assert.equal(offset, 2);
+        assert.equal(
+          error.message,
+          "Requested dev ports are unavailable for mode=dev offset=0: server=13773 web=5733. Stop the existing process or choose a different T3CODE_PORT_OFFSET/T3CODE_DEV_INSTANCE.",
+        );
       }),
     );
 
-    it.effect("allows offsets where the non-required server port exceeds max", () =>
+    it.effect("fails when the requested offset would exceed the valid port range", () =>
       Effect.gen(function* () {
-        const offset = yield* findFirstAvailableOffset({
-          startOffset: 59_802,
-          requireServerPort: false,
-          requireWebPort: true,
-          checkPortAvailability: () => Effect.succeed(true),
-        });
+        let checkedPort = false;
+        const error = yield* Effect.flip(
+          assertRequestedPortOffsetAvailable({
+            mode: "dev",
+            offset: 60_000,
+            explicitServerPort: undefined,
+            explicitDevUrl: undefined,
+            checkPortAvailability: () =>
+              Effect.sync(() => {
+                checkedPort = true;
+                return true;
+              }),
+          }),
+        );
 
-        assert.equal(offset, 59_802);
+        assert.equal(
+          error.message,
+          "Requested dev port exceeds 65535 for mode=dev offset=60000: server=73773. Choose a smaller T3CODE_PORT_OFFSET/T3CODE_DEV_INSTANCE.",
+        );
+        assert.equal(checkedPort, false);
+      }),
+    );
+
+    it.effect("skips the web-port check when dev:web uses an explicit dev url", () =>
+      assertRequestedPortOffsetAvailable({
+        mode: "dev:web",
+        offset: 0,
+        explicitServerPort: undefined,
+        explicitDevUrl: new URL("http://localhost:7331"),
+        checkPortAvailability: (port) =>
+          Effect.sync(() => {
+            assert.equal(port, 13773);
+            return true;
+          }),
+      }),
+    );
+
+    it.effect("skips the server-port check when dev:server uses an explicit port", () =>
+      assertRequestedPortOffsetAvailable({
+        mode: "dev:server",
+        offset: 0,
+        explicitServerPort: 4222,
+        explicitDevUrl: undefined,
+        checkPortAvailability: (port) =>
+          Effect.sync(() => {
+            assert.equal(port, 4222);
+            return true;
+          }),
       }),
     );
   });
@@ -291,48 +357,36 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   });
 
   describe("resolveModePortOffsets", () => {
-    it.effect("uses a shared fallback offset for dev mode", () =>
+    it.effect("keeps the requested offset for dev mode", () =>
       Effect.gen(function* () {
-        const taken = new Set([13773, 5733]);
         const offsets = yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
-          hasExplicitServerPort: false,
-          hasExplicitDevUrl: false,
-          checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
+          explicitServerPort: undefined,
+          explicitDevUrl: undefined,
+          checkPortAvailability: () => Effect.succeed(true),
         });
 
-        assert.deepStrictEqual(offsets, { serverOffset: 1, webOffset: 1 });
+        assert.deepStrictEqual(offsets, { serverOffset: 0, webOffset: 0 });
       }),
     );
 
-    it.effect("keeps server offset stable for dev:web and only shifts web offset", () =>
+    it.effect("fails when the requested dev offset is unavailable", () =>
       Effect.gen(function* () {
-        const taken = new Set([5733]);
-        const offsets = yield* resolveModePortOffsets({
-          mode: "dev:web",
-          startOffset: 0,
-          hasExplicitServerPort: false,
-          hasExplicitDevUrl: false,
-          checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
-        });
+        const error = yield* Effect.flip(
+          resolveModePortOffsets({
+            mode: "dev",
+            startOffset: 0,
+            explicitServerPort: undefined,
+            explicitDevUrl: undefined,
+            checkPortAvailability: (port) => Effect.succeed(port !== 5733),
+          }),
+        );
 
-        assert.deepStrictEqual(offsets, { serverOffset: 0, webOffset: 1 });
-      }),
-    );
-
-    it.effect("shifts only server offset for dev:server", () =>
-      Effect.gen(function* () {
-        const taken = new Set([13773]);
-        const offsets = yield* resolveModePortOffsets({
-          mode: "dev:server",
-          startOffset: 0,
-          hasExplicitServerPort: false,
-          hasExplicitDevUrl: false,
-          checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
-        });
-
-        assert.deepStrictEqual(offsets, { serverOffset: 1, webOffset: 1 });
+        assert.equal(
+          error.message,
+          "Requested dev ports are unavailable for mode=dev offset=0: web=5733. Stop the existing process or choose a different T3CODE_PORT_OFFSET/T3CODE_DEV_INSTANCE.",
+        );
       }),
     );
 
@@ -341,8 +395,8 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:web",
           startOffset: 0,
-          hasExplicitServerPort: false,
-          hasExplicitDevUrl: true,
+          explicitServerPort: undefined,
+          explicitDevUrl: new URL("http://localhost:7331"),
           checkPortAvailability: () => Effect.succeed(false),
         });
 
@@ -355,9 +409,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:server",
           startOffset: 0,
-          hasExplicitServerPort: true,
-          hasExplicitDevUrl: false,
-          checkPortAvailability: () => Effect.succeed(false),
+          explicitServerPort: 4222,
+          explicitDevUrl: undefined,
+          checkPortAvailability: (port) => Effect.succeed(port === 4222),
         });
 
         assert.deepStrictEqual(offsets, { serverOffset: 0, webOffset: 0 });

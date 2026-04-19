@@ -4,6 +4,7 @@ import {
   EventId,
   type ModelSelection,
   type OrchestrationEvent,
+  type OrchestrationSessionOwner,
   ProviderKind,
   type OrchestrationSession,
   ThreadId,
@@ -22,6 +23,7 @@ import { increment, orchestrationEventsProcessedTotal } from "../../observabilit
 import { ProviderAdapterRequestError, ProviderServiceError } from "../../provider/Errors.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { buildSessionOwnership } from "../../provider/sessionOwnership.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
   ProviderCommandReactor,
@@ -38,6 +40,7 @@ type ProviderIntentEvent = Extract<
       | "thread.turn-interrupt-requested"
       | "thread.approval-response-requested"
       | "thread.user-input-response-requested"
+      | "thread.session-handoff-requested"
       | "thread.session-stop-requested";
   }
 >;
@@ -75,6 +78,21 @@ const HANDLED_TURN_START_KEY_MAX = 10_000;
 const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
 const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 const DEFAULT_THREAD_TITLE = "New thread";
+const DEFAULT_SESSION_OWNERSHIP = { owner: "web", tuiResumeCommand: null } as const;
+
+function toProviderKindOrNull(value: string | null | undefined): ProviderKind | null {
+  return Schema.is(ProviderKind)(value) ? value : null;
+}
+
+function resolveSessionOwnership(session: OrchestrationSession | null | undefined) {
+  return session?.ownership ?? DEFAULT_SESSION_OWNERSHIP;
+}
+
+function handoffBlockedDetail(owner: OrchestrationSessionOwner) {
+  return owner === "tui"
+    ? "This Every Code thread is currently owned by the TUI. Take over in web before sending another turn."
+    : "This Every Code thread is currently owned by the web app. Continue it from the app or hand it off to the TUI first.";
+}
 
 function canReplaceThreadTitle(currentTitle: string, titleSeed?: string): boolean {
   const trimmedCurrentTitle = currentTitle.trim();
@@ -218,8 +236,9 @@ const make = Effect.gen(function* () {
     readonly runtimeMode?: RuntimeMode;
   }) {
     const thread = yield* resolveThread(input.threadId);
-    const provider =
-      thread?.session?.providerName ?? thread?.modelSelection.provider ?? input.provider ?? null;
+    const provider = toProviderKindOrNull(
+      thread?.session?.providerName ?? thread?.modelSelection.provider ?? input.provider ?? null,
+    );
     const runtimeMode =
       thread?.session?.runtimeMode ??
       thread?.runtimeMode ??
@@ -233,6 +252,7 @@ const make = Effect.gen(function* () {
         status: "error",
         providerName: provider,
         runtimeMode,
+        ownership: resolveSessionOwnership(thread?.session),
         activeTurnId: null,
         lastError: input.detail,
         updatedAt: input.createdAt,
@@ -246,6 +266,11 @@ const make = Effect.gen(function* () {
     return readModel.threads.find((entry) => entry.id === threadId);
   });
 
+  const resolveActiveSessionForThread = (threadId: ThreadId) =>
+    providerService
+      .listSessions()
+      .pipe(Effect.map((sessions) => sessions.find((session) => session.threadId === threadId)));
+
   const ensureSessionForThread = Effect.fn("ensureSessionForThread")(function* (
     threadId: ThreadId,
     createdAt: string,
@@ -257,6 +282,13 @@ const make = Effect.gen(function* () {
     const thread = readModel.threads.find((entry) => entry.id === threadId);
     if (!thread) {
       return yield* Effect.die(new Error(`Thread '${threadId}' was not found in read model.`));
+    }
+    if (resolveSessionOwnership(thread.session).owner === "tui") {
+      return yield* new ProviderAdapterRequestError({
+        provider: "everyCode",
+        method: "thread.turn.start",
+        detail: handoffBlockedDetail("tui"),
+      });
     }
 
     const desiredRuntimeMode = thread.runtimeMode;
@@ -284,11 +316,6 @@ const make = Effect.gen(function* () {
       projects: readModel.projects,
     });
 
-    const resolveActiveSession = (threadId: ThreadId) =>
-      providerService
-        .listSessions()
-        .pipe(Effect.map((sessions) => sessions.find((session) => session.threadId === threadId)));
-
     const startProviderSession = (input?: {
       readonly resumeCursor?: unknown;
       readonly provider?: ProviderKind;
@@ -310,6 +337,13 @@ const make = Effect.gen(function* () {
           status: mapProviderSessionStatusToOrchestrationStatus(session.status),
           providerName: session.provider,
           runtimeMode: desiredRuntimeMode,
+          ownership: buildSessionOwnership({
+            owner: "web",
+            provider: session.provider,
+            ...(session.cwd ? { cwd: session.cwd } : {}),
+            ...(session.resumeCursor !== undefined ? { resumeCursor: session.resumeCursor } : {}),
+            ...(thread.session?.ownership ? { previous: thread.session.ownership } : {}),
+          }),
           // Provider turn ids are not orchestration turn ids.
           activeTurnId: null,
           lastError: session.lastError ?? null,
@@ -318,7 +352,7 @@ const make = Effect.gen(function* () {
         createdAt,
       });
 
-    const activeSession = yield* resolveActiveSession(threadId);
+    const activeSession = yield* resolveActiveSessionForThread(threadId);
     const existingSessionThreadId =
       thread.session && thread.session.status !== "stopped" && activeSession ? thread.id : null;
     if (existingSessionThreadId) {
@@ -643,6 +677,16 @@ const make = Effect.gen(function* () {
         createdAt: event.payload.createdAt,
       });
     }
+    if (resolveSessionOwnership(thread.session).owner === "tui") {
+      return yield* appendProviderFailureActivity({
+        threadId: event.payload.threadId,
+        kind: "provider.turn.interrupt.failed",
+        summary: "Provider turn interrupt failed",
+        detail: handoffBlockedDetail("tui"),
+        turnId: event.payload.turnId ?? null,
+        createdAt: event.payload.createdAt,
+      });
+    }
 
     // Orchestration turn ids are not provider turn ids, so interrupt by session.
     yield* providerService.interruptTurn({ threadId: event.payload.threadId });
@@ -662,6 +706,17 @@ const make = Effect.gen(function* () {
         kind: "provider.approval.respond.failed",
         summary: "Provider approval response failed",
         detail: "No active provider session is bound to this thread.",
+        turnId: null,
+        createdAt: event.payload.createdAt,
+        requestId: event.payload.requestId,
+      });
+    }
+    if (resolveSessionOwnership(thread.session).owner === "tui") {
+      return yield* appendProviderFailureActivity({
+        threadId: event.payload.threadId,
+        kind: "provider.approval.respond.failed",
+        summary: "Provider approval response failed",
+        detail: handoffBlockedDetail("tui"),
         turnId: null,
         createdAt: event.payload.createdAt,
         requestId: event.payload.requestId,
@@ -715,6 +770,17 @@ const make = Effect.gen(function* () {
           requestId: event.payload.requestId,
         });
       }
+      if (resolveSessionOwnership(thread.session).owner === "tui") {
+        return yield* appendProviderFailureActivity({
+          threadId: event.payload.threadId,
+          kind: "provider.user-input.respond.failed",
+          summary: "Provider user input response failed",
+          detail: handoffBlockedDetail("tui"),
+          turnId: null,
+          createdAt: event.payload.createdAt,
+          requestId: event.payload.requestId,
+        });
+      }
 
       yield* providerService
         .respondToUserInput({
@@ -760,11 +826,63 @@ const make = Effect.gen(function* () {
         status: "stopped",
         providerName: thread.session?.providerName ?? null,
         runtimeMode: thread.session?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+        ownership: resolveSessionOwnership(thread.session),
         activeTurnId: null,
-        lastError: thread.session?.lastError ?? null,
+        lastError: null,
         updatedAt: now,
       },
       createdAt: now,
+    });
+  });
+
+  const processSessionHandoffRequested = Effect.fn("processSessionHandoffRequested")(function* (
+    event: Extract<ProviderIntentEvent, { type: "thread.session-handoff-requested" }>,
+  ) {
+    const thread = yield* resolveThread(event.payload.threadId);
+    if (!thread?.session) {
+      return;
+    }
+    if (resolveSessionOwnership(thread.session).owner === event.payload.target) {
+      return;
+    }
+
+    const activeSession = yield* resolveActiveSessionForThread(thread.id);
+    const provider = toProviderKindOrNull(
+      thread.session.providerName ?? thread.modelSelection.provider,
+    );
+    const runtimeMode = thread.session.runtimeMode ?? thread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
+    const updatedAt = event.payload.createdAt;
+
+    if (event.payload.target === "tui" && activeSession) {
+      yield* providerService.stopSession({ threadId: thread.id }).pipe(Effect.ignore);
+    }
+
+    yield* setThreadSession({
+      threadId: thread.id,
+      session: {
+        threadId: thread.id,
+        status:
+          event.payload.target === "tui"
+            ? "stopped"
+            : activeSession
+              ? mapProviderSessionStatusToOrchestrationStatus(activeSession.status)
+              : "stopped",
+        providerName: provider,
+        runtimeMode,
+        ownership: buildSessionOwnership({
+          owner: event.payload.target,
+          provider,
+          ...(activeSession?.cwd ? { cwd: activeSession.cwd } : {}),
+          ...(activeSession?.resumeCursor !== undefined
+            ? { resumeCursor: activeSession.resumeCursor }
+            : {}),
+          ...(thread.session.ownership ? { previous: thread.session.ownership } : {}),
+        }),
+        activeTurnId: null,
+        lastError: null,
+        updatedAt,
+      },
+      createdAt: updatedAt,
     });
   });
 
@@ -805,6 +923,9 @@ const make = Effect.gen(function* () {
       case "thread.user-input-response-requested":
         yield* processUserInputResponseRequested(event);
         return;
+      case "thread.session-handoff-requested":
+        yield* processSessionHandoffRequested(event);
+        return;
       case "thread.session-stop-requested":
         yield* processSessionStopRequested(event);
         return;
@@ -834,6 +955,7 @@ const make = Effect.gen(function* () {
         event.type === "thread.turn-interrupt-requested" ||
         event.type === "thread.approval-response-requested" ||
         event.type === "thread.user-input-response-requested" ||
+        event.type === "thread.session-handoff-requested" ||
         event.type === "thread.session-stop-requested"
       ) {
         return yield* worker.enqueue(event);

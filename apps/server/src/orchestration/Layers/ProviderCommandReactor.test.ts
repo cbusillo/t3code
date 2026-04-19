@@ -1724,4 +1724,57 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.activeTurnId).toBeNull();
   });
+
+  it("hands an Every Code session off to the TUI and preserves the resume command", async () => {
+    const harness = await createHarness({
+      threadModelSelection: {
+        provider: "everyCode",
+        model: "gpt-5",
+      },
+    });
+    const now = new Date().toISOString();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-session-set-for-handoff"),
+        threadId: ThreadId.make("thread-1"),
+        session: {
+          threadId: ThreadId.make("thread-1"),
+          status: "ready",
+          providerName: "everyCode",
+          runtimeMode: "full-access",
+          ownership: {
+            owner: "web",
+            tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /repo/project",
+          },
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.handoff",
+        commandId: CommandId.make("cmd-session-handoff"),
+        threadId: ThreadId.make("thread-1"),
+        target: "tui",
+        createdAt: now,
+      }),
+    );
+
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+
+    const readModel = await Effect.runPromise(harness.engine.getReadModel());
+    const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+    expect(thread?.session).not.toBeNull();
+    expect(thread?.session?.status).toBe("stopped");
+    expect(thread?.session?.ownership).toEqual({
+      owner: "tui",
+      tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /repo/project",
+    });
+  });
 });

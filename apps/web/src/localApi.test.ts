@@ -48,6 +48,7 @@ const rpcClientMock = {
     ),
   },
   projects: {
+    browseDirectories: vi.fn(),
     searchEntries: vi.fn(),
     writeFile: vi.fn(),
   },

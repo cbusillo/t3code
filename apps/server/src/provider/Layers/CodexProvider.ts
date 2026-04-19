@@ -33,6 +33,7 @@ import {
   spawnAndCollect,
   type CommandResult,
 } from "../providerSnapshot";
+import { inspectProviderBinary } from "../providerBinary";
 import { makeManagedServerProvider } from "../makeManagedServerProvider";
 import {
   formatCodexCliUpgradeMessage,
@@ -354,6 +355,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     Effect.map((settings) => settings.providers.codex),
   );
   const checkedAt = new Date().toISOString();
+  const binary = inspectProviderBinary({ configuredPath: codexSettings.binaryPath });
   const models = providerModelsFromSettings(
     BUILT_IN_MODELS,
     PROVIDER,
@@ -368,6 +370,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: false,
         version: null,
         status: "warning",
@@ -390,6 +393,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: !isCommandMissingCause(error),
         version: null,
         status: "error",
@@ -408,6 +412,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: null,
         status: "error",
@@ -429,6 +434,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "error",
@@ -447,6 +453,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "error",
@@ -473,6 +480,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       models,
       skills,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "ready",
@@ -503,6 +511,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       models: resolvedModels,
       skills,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "warning",
@@ -520,6 +529,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       models: resolvedModels,
       skills,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "warning",
@@ -539,6 +549,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     models: resolvedModels,
     skills,
     probe: {
+      ...(binary ? { binary } : {}),
       installed: true,
       version: parsedVersion,
       status: parsed.status,
@@ -554,6 +565,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
 const makePendingCodexProvider = (codexSettings: CodexSettings): ServerProvider => {
   const checkedAt = new Date().toISOString();
+  const binary = inspectProviderBinary({ configuredPath: codexSettings.binaryPath });
   const models = providerModelsFromSettings(
     BUILT_IN_MODELS,
     PROVIDER,
@@ -568,6 +580,7 @@ const makePendingCodexProvider = (codexSettings: CodexSettings): ServerProvider 
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: false,
         version: null,
         status: "warning",
@@ -583,6 +596,7 @@ const makePendingCodexProvider = (codexSettings: CodexSettings): ServerProvider 
     checkedAt,
     models,
     probe: {
+      ...(binary ? { binary } : {}),
       installed: false,
       version: null,
       status: "warning",

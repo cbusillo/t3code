@@ -26,6 +26,7 @@ import {
   spawnAndCollect,
   type CommandResult,
 } from "../providerSnapshot";
+import { inspectProviderBinary } from "../providerBinary";
 import { makeManagedServerProvider } from "../makeManagedServerProvider";
 import { ClaudeProvider } from "../Services/ClaudeProvider";
 import { ServerSettingsService } from "../../serverSettings";
@@ -484,6 +485,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     Effect.map((settings) => settings.providers.claudeAgent),
   );
   const checkedAt = new Date().toISOString();
+  const binary = inspectProviderBinary({ configuredPath: claudeSettings.binaryPath });
   const models = providerModelsFromSettings(
     BUILT_IN_MODELS,
     PROVIDER,
@@ -498,6 +500,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: false,
         version: null,
         status: "warning",
@@ -520,6 +523,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: !isCommandMissingCause(error),
         version: null,
         status: "error",
@@ -538,6 +542,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: null,
         status: "error",
@@ -558,6 +563,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "error",
@@ -613,6 +619,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       models,
       slashCommands: dedupedSlashCommands,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "warning",
@@ -633,6 +640,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       models,
       slashCommands: dedupedSlashCommands,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: "warning",
@@ -651,6 +659,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     models,
     slashCommands: dedupedSlashCommands,
     probe: {
+      ...(binary ? { binary } : {}),
       installed: true,
       version: parsedVersion,
       status: parsed.status,
@@ -665,6 +674,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 
 const makePendingClaudeProvider = (claudeSettings: ClaudeSettings): ServerProvider => {
   const checkedAt = new Date().toISOString();
+  const binary = inspectProviderBinary({ configuredPath: claudeSettings.binaryPath });
   const models = providerModelsFromSettings(
     BUILT_IN_MODELS,
     PROVIDER,
@@ -679,6 +689,7 @@ const makePendingClaudeProvider = (claudeSettings: ClaudeSettings): ServerProvid
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: false,
         version: null,
         status: "warning",
@@ -694,6 +705,7 @@ const makePendingClaudeProvider = (claudeSettings: ClaudeSettings): ServerProvid
     checkedAt,
     models,
     probe: {
+      ...(binary ? { binary } : {}),
       installed: false,
       version: null,
       status: "warning",

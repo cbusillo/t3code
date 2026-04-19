@@ -65,6 +65,14 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       checkedAt: "2026-04-10T12:00:00.000Z",
       models: [],
       message: "Cached message",
+      binary: {
+        configuredPath: "codex",
+        resolvedPath: "/tmp/codex",
+        repositoryRoot: "/tmp/codex-repo",
+        branch: "main",
+        revision: "abc1234",
+        dirty: false,
+      },
       skills: [
         {
           name: "github:gh-fix-ci",
@@ -108,7 +116,9 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
           selectableForChat: true,
           sessionModelSwitch: "in-session",
           conversationRollback: "supported",
+          interactionModes: ["default", "plan"],
         },
+        binary: cachedCodex.binary!,
         slashCommands: cachedCodex.slashCommands,
         skills: cachedCodex.skills,
         message: cachedCodex.message,

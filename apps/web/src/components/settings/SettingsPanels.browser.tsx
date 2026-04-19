@@ -443,6 +443,113 @@ describe("GeneralSettingsPanel observability", () => {
       .toBeInTheDocument();
   });
 
+  it("shows resolved provider binary provenance in provider details", async () => {
+    setServerConfigSnapshot({
+      ...createBaseServerConfig(),
+      providers: [
+        {
+          provider: "everyCode",
+          enabled: true,
+          installed: true,
+          version: "0.5.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "OpenAI" },
+          checkedAt: "2036-04-07T00:00:00.000Z",
+          models: [],
+          binary: {
+            configuredPath: "code",
+            resolvedPath:
+              "/Users/cbusillo/Developer/code/.code/working/_target-cache/code/dev-fast/code",
+            repositoryRoot: "/Users/cbusillo/Developer/code",
+            branch: "feature/local-overlay",
+            revision: "abc1234",
+            dirty: true,
+          },
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <GeneralSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByLabelText("Toggle Every Code details").click();
+
+    await expect
+      .element(page.getByText("Resolved executable:", { exact: false }))
+      .toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText(
+          "/Users/cbusillo/Developer/code/.code/working/_target-cache/code/dev-fast/code",
+          { exact: true },
+        ),
+      )
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("/Users/cbusillo/Developer/code", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("feature/local-overlay @ abc1234 (dirty)", { exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("preserves whitespace styling for provider binary provenance labels", async () => {
+    setServerConfigSnapshot({
+      ...createBaseServerConfig(),
+      providers: [
+        {
+          provider: "everyCode",
+          enabled: true,
+          installed: true,
+          version: "0.5.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "OpenAI" },
+          checkedAt: "2036-04-07T00:00:00.000Z",
+          models: [],
+          binary: {
+            configuredPath: "  code  ",
+            resolvedPath: "/tmp/  code",
+            repositoryRoot: "/tmp/ repo ",
+            branch: " main ",
+            revision: " abc1234 ",
+            dirty: false,
+          },
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <GeneralSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByLabelText("Toggle Every Code details").click();
+
+    const codeMetrics = Array.from(document.querySelectorAll("code"))
+      .map((element) => ({
+        textContent: element.textContent,
+        innerText: element.innerText,
+        whiteSpace: getComputedStyle(element).whiteSpace,
+      }))
+      .filter(
+        (entry) => entry.textContent?.includes("/tmp/") || entry.textContent?.includes("abc1234"),
+      );
+
+    expect(codeMetrics.length).toBeGreaterThanOrEqual(3);
+    for (const metric of codeMetrics) {
+      expect(metric.whiteSpace).toBe("pre-wrap");
+      expect(metric.innerText).toBe(metric.textContent);
+    }
+  });
+
   it("creates and shows a pairing link when network access is enabled", async () => {
     window.desktopBridge = createDesktopBridgeStub({
       serverExposureState: {

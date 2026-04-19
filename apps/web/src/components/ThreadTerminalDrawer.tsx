@@ -242,6 +242,7 @@ interface TerminalViewportProps {
   threadId: ThreadId;
   terminalId: string;
   terminalLabel: string;
+  readOnly: boolean;
   cwd: string;
   worktreePath?: string | null;
   runtimeEnv?: Record<string, string>;
@@ -258,6 +259,7 @@ export function TerminalViewport({
   threadId,
   terminalId,
   terminalLabel,
+  readOnly,
   cwd,
   worktreePath,
   runtimeEnv,
@@ -300,6 +302,7 @@ export function TerminalViewport({
     const fitAddon = new FitAddon();
     const terminal = new Terminal({
       cursorBlink: true,
+      disableStdin: readOnly,
       lineHeight: 1.2,
       fontSize: 12,
       scrollback: 5_000,
@@ -399,6 +402,11 @@ export function TerminalViewport({
     };
 
     terminal.attachCustomKeyEventHandler((event) => {
+      if (readOnly) {
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      }
       const navigationData = terminalNavigationShortcutData(event);
       if (navigationData !== null) {
         event.preventDefault();
@@ -477,6 +485,9 @@ export function TerminalViewport({
     });
 
     const inputDisposable = terminal.onData((data) => {
+      if (readOnly) {
+        return;
+      }
       void api.terminal
         .write({ threadId, terminalId, data })
         .catch((err) =>
@@ -767,6 +778,8 @@ interface ThreadTerminalDrawerProps {
   cwd: string;
   worktreePath?: string | null;
   runtimeEnv?: Record<string, string>;
+  readOnly?: boolean;
+  readOnlyReason?: string | null;
   visible?: boolean;
   height: number;
   terminalIds: string[];
@@ -789,15 +802,30 @@ interface TerminalActionButtonProps {
   label: string;
   className: string;
   onClick: () => void;
+  disabled?: boolean;
   children: ReactNode;
 }
 
-function TerminalActionButton({ label, className, onClick, children }: TerminalActionButtonProps) {
+function TerminalActionButton({
+  label,
+  className,
+  onClick,
+  disabled = false,
+  children,
+}: TerminalActionButtonProps) {
   return (
     <Popover>
       <PopoverTrigger
         openOnHover
-        render={<button type="button" className={className} onClick={onClick} aria-label={label} />}
+        render={
+          <button
+            type="button"
+            className={className}
+            onClick={onClick}
+            aria-label={label}
+            disabled={disabled}
+          />
+        }
       >
         {children}
       </PopoverTrigger>
@@ -820,6 +848,8 @@ export default function ThreadTerminalDrawer({
   cwd,
   worktreePath,
   runtimeEnv,
+  readOnly = false,
+  readOnlyReason = null,
   visible = true,
   height,
   terminalIds,
@@ -1088,12 +1118,13 @@ export default function ThreadTerminalDrawer({
           <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background/70">
             <TerminalActionButton
               className={`p-1 text-foreground/90 transition-colors ${
-                hasReachedSplitLimit
+                readOnly || hasReachedSplitLimit
                   ? "cursor-not-allowed opacity-45 hover:bg-transparent"
                   : "hover:bg-accent"
               }`}
               onClick={onSplitTerminalAction}
               label={splitTerminalActionLabel}
+              disabled={readOnly || hasReachedSplitLimit}
             >
               <SquareSplitHorizontal className="size-3.25" />
             </TerminalActionButton>
@@ -1102,6 +1133,7 @@ export default function ThreadTerminalDrawer({
               className="p-1 text-foreground/90 transition-colors hover:bg-accent"
               onClick={onNewTerminalAction}
               label={newTerminalActionLabel}
+              disabled={readOnly}
             >
               <Plus className="size-3.25" />
             </TerminalActionButton>
@@ -1110,6 +1142,7 @@ export default function ThreadTerminalDrawer({
               className="p-1 text-foreground/90 transition-colors hover:bg-accent"
               onClick={() => onCloseTerminal(resolvedActiveTerminalId)}
               label={closeTerminalActionLabel}
+              disabled={readOnly}
             >
               <Trash2 className="size-3.25" />
             </TerminalActionButton>
@@ -1119,6 +1152,13 @@ export default function ThreadTerminalDrawer({
 
       <div className="min-h-0 w-full flex-1">
         <div className={`flex h-full min-h-0 ${hasTerminalSidebar ? "gap-1.5" : ""}`}>
+          {readOnlyReason ? (
+            <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex justify-center">
+              <div className="rounded-md border border-border/80 bg-background/90 px-2 py-1 text-[11px] text-muted-foreground shadow-sm">
+                {readOnlyReason}
+              </div>
+            </div>
+          ) : null}
           <div className="min-w-0 flex-1">
             {isSplitView ? (
               <div
@@ -1145,6 +1185,7 @@ export default function ThreadTerminalDrawer({
                         threadId={threadId}
                         terminalId={terminalId}
                         terminalLabel={terminalLabelById.get(terminalId) ?? "Terminal"}
+                        readOnly={readOnly}
                         cwd={cwd}
                         {...(worktreePath !== undefined ? { worktreePath } : {})}
                         {...(runtimeEnv ? { runtimeEnv } : {})}
@@ -1167,6 +1208,7 @@ export default function ThreadTerminalDrawer({
                   threadId={threadId}
                   terminalId={resolvedActiveTerminalId}
                   terminalLabel={terminalLabelById.get(resolvedActiveTerminalId) ?? "Terminal"}
+                  readOnly={readOnly}
                   cwd={cwd}
                   {...(worktreePath !== undefined ? { worktreePath } : {})}
                   {...(runtimeEnv ? { runtimeEnv } : {})}
@@ -1187,12 +1229,13 @@ export default function ThreadTerminalDrawer({
                 <div className="inline-flex h-full items-stretch">
                   <TerminalActionButton
                     className={`inline-flex h-full items-center px-1 text-foreground/90 transition-colors ${
-                      hasReachedSplitLimit
+                      readOnly || hasReachedSplitLimit
                         ? "cursor-not-allowed opacity-45 hover:bg-transparent"
                         : "hover:bg-accent/70"
                     }`}
                     onClick={onSplitTerminalAction}
                     label={splitTerminalActionLabel}
+                    disabled={readOnly || hasReachedSplitLimit}
                   >
                     <SquareSplitHorizontal className="size-3.25" />
                   </TerminalActionButton>
@@ -1200,6 +1243,7 @@ export default function ThreadTerminalDrawer({
                     className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70"
                     onClick={onNewTerminalAction}
                     label={newTerminalActionLabel}
+                    disabled={readOnly}
                   >
                     <Plus className="size-3.25" />
                   </TerminalActionButton>
@@ -1207,6 +1251,7 @@ export default function ThreadTerminalDrawer({
                     className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70"
                     onClick={() => onCloseTerminal(resolvedActiveTerminalId)}
                     label={closeTerminalActionLabel}
+                    disabled={readOnly}
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
@@ -1279,6 +1324,7 @@ export default function ThreadTerminalDrawer({
                                         className="inline-flex size-3.5 items-center justify-center rounded text-xs font-medium leading-none text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100"
                                         onClick={() => onCloseTerminal(terminalId)}
                                         aria-label={closeTerminalLabel}
+                                        disabled={readOnly}
                                       />
                                     }
                                   >

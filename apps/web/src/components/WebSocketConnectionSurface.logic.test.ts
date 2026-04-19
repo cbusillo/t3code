@@ -81,6 +81,21 @@ describe("WebSocketConnectionSurface.logic", () => {
     ).toBe(true);
   });
 
+  it("forces reconnect on visibility resume for previously connected disconnected states", () => {
+    expect(
+      shouldAutoReconnect(
+        makeStatus({
+          hasConnected: true,
+          online: true,
+          phase: "disconnected",
+          reconnectAttemptCount: 2,
+          reconnectPhase: "waiting",
+        }),
+        "resume",
+      ),
+    ).toBe(true);
+  });
+
   it("restarts a stalled reconnect window after the scheduled retry time passes", () => {
     expect(
       shouldRestartStalledReconnect(

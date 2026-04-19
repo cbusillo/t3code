@@ -83,6 +83,12 @@ function createRegisteredGitStatusClient(environmentId: EnvironmentId) {
       onEvent: vi.fn(() => () => undefined),
     },
     projects: {
+      browseDirectories: vi.fn(async () => ({
+        cwd: "/tmp",
+        homeCwd: "/tmp",
+        entries: [],
+        truncated: false,
+      })),
       searchEntries: vi.fn(async () => []),
       writeFile: vi.fn(async () => undefined),
     },

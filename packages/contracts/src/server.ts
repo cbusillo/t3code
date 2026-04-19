@@ -3,6 +3,7 @@ import { ExecutionEnvironmentDescriptor } from "./environment";
 import { ServerAuthDescriptor } from "./auth";
 import {
   IsoDateTime,
+  NonEmptyString,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -99,6 +100,16 @@ export const ServerProviderCapabilities = Schema.Struct({
 });
 export type ServerProviderCapabilities = typeof ServerProviderCapabilities.Type;
 
+export const ServerProviderBinary = Schema.Struct({
+  configuredPath: NonEmptyString,
+  resolvedPath: Schema.optionalKey(NonEmptyString),
+  repositoryRoot: Schema.optionalKey(NonEmptyString),
+  branch: Schema.optionalKey(NonEmptyString),
+  revision: Schema.optionalKey(NonEmptyString),
+  dirty: Schema.optionalKey(Schema.Boolean),
+});
+export type ServerProviderBinary = typeof ServerProviderBinary.Type;
+
 export const ServerProvider = Schema.Struct({
   provider: ProviderKind,
   enabled: Schema.Boolean,
@@ -110,6 +121,7 @@ export const ServerProvider = Schema.Struct({
   message: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),
   capabilities: Schema.optional(ServerProviderCapabilities),
+  binary: Schema.optionalKey(ServerProviderBinary),
   slashCommands: Schema.Array(ServerProviderSlashCommand).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

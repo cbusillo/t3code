@@ -146,6 +146,7 @@ function createEnvironmentApi() {
 
 async function mountTerminalViewport(props: {
   threadRef: ReturnType<typeof scopeThreadRef>;
+  readOnly?: boolean;
   drawerBackgroundColor?: string;
   drawerTextColor?: string;
 }) {
@@ -170,6 +171,7 @@ async function mountTerminalViewport(props: {
       threadId={THREAD_ID}
       terminalId="default"
       terminalLabel="Terminal"
+      readOnly={props.readOnly ?? false}
       cwd="/repo/project"
       onSessionExited={() => undefined}
       onAddTerminalContext={() => undefined}
@@ -189,6 +191,7 @@ async function mountTerminalViewport(props: {
           threadId={THREAD_ID}
           terminalId="default"
           terminalLabel="Terminal"
+          readOnly={props.readOnly ?? false}
           cwd="/repo/project"
           onSessionExited={() => undefined}
           onAddTerminalContext={() => undefined}
@@ -257,6 +260,29 @@ describe("TerminalViewport", () => {
         expect(environmentB.terminal.open).toHaveBeenCalledTimes(1);
       });
       expect(terminalDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("disables stdin when mounted in read-only mode", async () => {
+    const environment = createEnvironmentApi();
+    environmentApiById.set("environment-a", environment);
+
+    const mounted = await mountTerminalViewport({
+      threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+      readOnly: true,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(1);
+        expect(terminalConstructorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            disableStdin: true,
+          }),
+        );
+      });
     } finally {
       await mounted.cleanup();
     }

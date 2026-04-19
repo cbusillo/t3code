@@ -591,10 +591,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (context) {
         this.updateSession(context, {
           status: "error",
+          activeTurnId: undefined,
           lastError: message,
         });
         this.emitErrorEvent(context, "session/startFailed", message);
-        this.stopSession(threadId);
+        this.disposeSessionContext(context, {
+          closeReason: "Session failed to start.",
+          emitClosedEvent: false,
+        });
       } else {
         this.emitEvent({
           id: EventId.make(randomUUID()),
@@ -858,17 +862,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       return;
     }
 
-    context.stopping = true;
-    context.pendingApprovals.clear();
-    context.pendingUserInputs.clear();
-    context.client.close("Session stopped before request completed.");
-
     this.updateSession(context, {
       status: "closed",
       activeTurnId: undefined,
     });
     this.emitLifecycleEvent(context, "session/closed", "Session stopped");
-    this.sessions.delete(threadId);
+    this.disposeSessionContext(context, {
+      closeReason: "Session stopped before request completed.",
+    });
   }
 
   listSessions(): ProviderSession[] {
@@ -1175,6 +1176,29 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       ...updates,
       updatedAt: new Date().toISOString(),
     };
+  }
+
+  private disposeSessionContext(
+    context: CodexSessionContext,
+    options?: {
+      readonly closeReason?: string;
+      readonly emitClosedEvent?: boolean;
+    },
+  ): void {
+    context.stopping = true;
+    context.pendingApprovals.clear();
+    context.pendingUserInputs.clear();
+
+    if (options?.emitClosedEvent) {
+      this.updateSession(context, {
+        status: "closed",
+        activeTurnId: undefined,
+      });
+      this.emitLifecycleEvent(context, "session/closed", "Session stopped");
+    }
+
+    context.client.close(options?.closeReason ?? "Session stopped before request completed.");
+    this.sessions.delete(context.session.threadId);
   }
 
   private requestKindForMethod(method: string): ProviderRequestKind | undefined {

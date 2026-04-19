@@ -535,6 +535,43 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       };
     }
 
+    case "thread.session.handoff": {
+      yield* requireThread({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      const thread = readModel.threads.find((entry) => entry.id === command.threadId);
+      const sessionProvider = thread?.session?.providerName;
+      const threadProvider = thread?.modelSelection.provider;
+      if (sessionProvider !== "everyCode" && threadProvider !== "everyCode") {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Session handoff is currently only supported for Every Code threads.",
+        });
+      }
+      if (thread?.session === null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Start an Every Code session before handing it off.",
+        });
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.session-handoff-requested",
+        payload: {
+          threadId: command.threadId,
+          target: command.target,
+          createdAt: command.createdAt,
+        },
+      };
+    }
+
     case "thread.session.set": {
       yield* requireThread({
         readModel,

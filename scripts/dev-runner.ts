@@ -12,7 +12,6 @@ import { ChildProcess } from "effect/unstable/process";
 const BASE_SERVER_PORT = 13773;
 const BASE_WEB_PORT = 5733;
 const MAX_HASH_OFFSET = 3000;
-const MAX_PORT = 65535;
 const DESKTOP_DEV_LOOPBACK_HOST = "127.0.0.1";
 const DEV_PORT_PROBE_HOSTS = ["127.0.0.1", "0.0.0.0", "::1", "::"] as const;
 
@@ -173,6 +172,7 @@ export function createDevRunnerEnv({
 
     if (!isDesktopMode && host !== undefined) {
       output.T3CODE_HOST = host;
+      output.HOST = host;
     }
 
     if (!isDesktopMode && noBrowser !== undefined) {
@@ -222,6 +222,49 @@ function portPairForOffset(offset: number): {
   };
 }
 
+function assertPortWithinRange(input: {
+  readonly label: "server" | "web";
+  readonly mode: DevMode;
+  readonly offset: number;
+  readonly port: number;
+}): Effect.Effect<void, DevRunnerError> {
+  if (input.port <= 65_535) {
+    return Effect.void;
+  }
+
+  return Effect.fail(
+    new DevRunnerError({
+      message: `Requested dev port exceeds 65535 for mode=${input.mode} offset=${input.offset}: ${input.label}=${input.port}. Choose a smaller T3CODE_PORT_OFFSET/T3CODE_DEV_INSTANCE.`,
+    }),
+  );
+}
+
+function resolveRequiredPorts(input: {
+  readonly mode: DevMode;
+  readonly offset: number;
+  readonly explicitServerPort: number | undefined;
+  readonly explicitDevUrl: URL | undefined;
+}): ReadonlyArray<{ readonly label: "server" | "web"; readonly port: number }> {
+  const { serverPort, webPort } = portPairForOffset(input.offset);
+  const requiredPorts: Array<{ readonly label: "server" | "web"; readonly port: number }> = [];
+
+  if (input.mode !== "dev:web") {
+    requiredPorts.push({
+      label: "server",
+      port: input.explicitServerPort ?? serverPort,
+    });
+  }
+
+  if (input.mode !== "dev:server" && input.explicitDevUrl === undefined) {
+    requiredPorts.push({
+      label: "web",
+      port: webPort,
+    });
+  }
+
+  return requiredPorts;
+}
+
 export function checkPortAvailabilityOnHosts<R>(
   port: number,
   hosts: ReadonlyArray<string>,
@@ -247,55 +290,58 @@ const defaultCheckPortAvailability: PortAvailabilityCheck<NetService> = (port) =
   });
 
 interface FindFirstAvailableOffsetInput<R = NetService> {
-  readonly startOffset: number;
-  readonly requireServerPort: boolean;
-  readonly requireWebPort: boolean;
+  readonly mode: DevMode;
+  readonly offset: number;
+  readonly explicitServerPort: number | undefined;
+  readonly explicitDevUrl: URL | undefined;
   readonly checkPortAvailability?: PortAvailabilityCheck<R>;
 }
 
-export function findFirstAvailableOffset<R = NetService>({
-  startOffset,
-  requireServerPort,
-  requireWebPort,
+export function assertRequestedPortOffsetAvailable<R = NetService>({
+  mode,
+  offset,
+  explicitServerPort,
+  explicitDevUrl,
   checkPortAvailability,
-}: FindFirstAvailableOffsetInput<R>): Effect.Effect<number, DevRunnerError, R> {
+}: FindFirstAvailableOffsetInput<R>): Effect.Effect<void, DevRunnerError, R> {
   return Effect.gen(function* () {
     const checkPort = (checkPortAvailability ??
       defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
+    const requiredPorts = resolveRequiredPorts({
+      mode,
+      offset,
+      explicitServerPort,
+      explicitDevUrl,
+    });
 
-    for (let candidate = startOffset; ; candidate += 1) {
-      const { serverPort, webPort } = portPairForOffset(candidate);
-      const serverPortOutOfRange = serverPort > MAX_PORT;
-      const webPortOutOfRange = webPort > MAX_PORT;
-
-      if (
-        (requireServerPort && serverPortOutOfRange) ||
-        (requireWebPort && webPortOutOfRange) ||
-        (!requireServerPort && !requireWebPort && (serverPortOutOfRange || webPortOutOfRange))
-      ) {
-        break;
-      }
-
-      const checks: Array<Effect.Effect<boolean, never, R>> = [];
-      if (requireServerPort) {
-        checks.push(checkPort(serverPort));
-      }
-      if (requireWebPort) {
-        checks.push(checkPort(webPort));
-      }
-
-      if (checks.length === 0) {
-        return candidate;
-      }
-
-      const availability = yield* Effect.all(checks);
-      if (availability.every(Boolean)) {
-        return candidate;
-      }
+    for (const requiredPort of requiredPorts) {
+      yield* assertPortWithinRange({
+        label: requiredPort.label,
+        mode,
+        offset,
+        port: requiredPort.port,
+      });
     }
 
+    if (requiredPorts.length === 0) {
+      return;
+    }
+
+    const availability = yield* Effect.all(
+      requiredPorts.map((entry) =>
+        checkPort(entry.port).pipe(Effect.map((available) => ({ ...entry, available }))),
+      ),
+    );
+    const unavailable = availability.filter((entry) => !entry.available);
+    if (unavailable.length === 0) {
+      return;
+    }
+
+    const requestedPortsLabel = unavailable
+      .map((entry) => `${entry.label}=${entry.port}`)
+      .join(" ");
     return yield* new DevRunnerError({
-      message: `No available dev ports found from offset ${startOffset}. Tried server=${BASE_SERVER_PORT}+n web=${BASE_WEB_PORT}+n up to port ${MAX_PORT}.`,
+      message: `Requested dev ports are unavailable for mode=${mode} offset=${offset}: ${requestedPortsLabel}. Stop the existing process or choose a different T3CODE_PORT_OFFSET/T3CODE_DEV_INSTANCE.`,
     });
   });
 }
@@ -303,16 +349,16 @@ export function findFirstAvailableOffset<R = NetService>({
 interface ResolveModePortOffsetsInput<R = NetService> {
   readonly mode: DevMode;
   readonly startOffset: number;
-  readonly hasExplicitServerPort: boolean;
-  readonly hasExplicitDevUrl: boolean;
+  readonly explicitServerPort: number | undefined;
+  readonly explicitDevUrl: URL | undefined;
   readonly checkPortAvailability?: PortAvailabilityCheck<R>;
 }
 
 export function resolveModePortOffsets<R = NetService>({
   mode,
   startOffset,
-  hasExplicitServerPort,
-  hasExplicitDevUrl,
+  explicitServerPort,
+  explicitDevUrl,
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.Effect<
   { readonly serverOffset: number; readonly webOffset: number },
@@ -320,45 +366,15 @@ export function resolveModePortOffsets<R = NetService>({
   R
 > {
   return Effect.gen(function* () {
-    const checkPort = (checkPortAvailability ??
-      defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
-
-    if (mode === "dev:web") {
-      if (hasExplicitDevUrl) {
-        return { serverOffset: startOffset, webOffset: startOffset };
-      }
-
-      const webOffset = yield* findFirstAvailableOffset({
-        startOffset,
-        requireServerPort: false,
-        requireWebPort: true,
-        checkPortAvailability: checkPort,
-      });
-      return { serverOffset: startOffset, webOffset };
-    }
-
-    if (mode === "dev:server") {
-      if (hasExplicitServerPort) {
-        return { serverOffset: startOffset, webOffset: startOffset };
-      }
-
-      const serverOffset = yield* findFirstAvailableOffset({
-        startOffset,
-        requireServerPort: true,
-        requireWebPort: false,
-        checkPortAvailability: checkPort,
-      });
-      return { serverOffset, webOffset: serverOffset };
-    }
-
-    const sharedOffset = yield* findFirstAvailableOffset({
-      startOffset,
-      requireServerPort: !hasExplicitServerPort,
-      requireWebPort: !hasExplicitDevUrl,
-      checkPortAvailability: checkPort,
+    yield* assertRequestedPortOffsetAvailable({
+      mode,
+      offset: startOffset,
+      explicitServerPort,
+      explicitDevUrl,
+      ...(checkPortAvailability ? { checkPortAvailability } : {}),
     });
 
-    return { serverOffset: sharedOffset, webOffset: sharedOffset };
+    return { serverOffset: startOffset, webOffset: startOffset };
   });
 }
 
@@ -399,8 +415,8 @@ export function runDevRunnerWithInput(input: DevRunnerCliInput) {
     const { serverOffset, webOffset } = yield* resolveModePortOffsets({
       mode: input.mode,
       startOffset: offset,
-      hasExplicitServerPort: input.port !== undefined,
-      hasExplicitDevUrl: input.devUrl !== undefined,
+      explicitServerPort: input.port,
+      explicitDevUrl: input.devUrl,
     });
 
     const env = yield* createDevRunnerEnv({
@@ -417,13 +433,8 @@ export function runDevRunnerWithInput(input: DevRunnerCliInput) {
       devUrl: input.devUrl,
     });
 
-    const selectionSuffix =
-      serverOffset !== offset || webOffset !== offset
-        ? ` selectedOffset(server=${serverOffset},web=${webOffset})`
-        : "";
-
     yield* Effect.logInfo(
-      `[dev-runner] mode=${input.mode} source=${source}${selectionSuffix} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${String(env.T3CODE_HOME)}`,
+      `[dev-runner] mode=${input.mode} source=${source} offset=${offset} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${String(env.T3CODE_HOME)}`,
     );
 
     if (input.dryRun) {

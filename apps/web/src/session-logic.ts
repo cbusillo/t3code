@@ -505,6 +505,13 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
       ? readProviderNativeActivityPresentation(activity.payload)
       : null;
   if (providerNativeActivity) {
+    const mergedPayload = {
+      ...payload,
+      ...(providerNativeActivity.detail ? { detail: providerNativeActivity.detail } : {}),
+      ...(providerNativeActivity.itemType ? { itemType: providerNativeActivity.itemType } : {}),
+      ...(providerNativeActivity.toolTitle ? { title: providerNativeActivity.toolTitle } : {}),
+    } satisfies Record<string, unknown>;
+    const commandPreview = extractToolCommand(mergedPayload);
     return {
       id: activity.id,
       createdAt: activity.createdAt,
@@ -512,6 +519,8 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
       tone: providerNativeActivity.tone,
       activityKind: activity.kind,
       ...(providerNativeActivity.detail ? { detail: providerNativeActivity.detail } : {}),
+      ...(commandPreview.command ? { command: commandPreview.command } : {}),
+      ...(commandPreview.rawCommand ? { rawCommand: commandPreview.rawCommand } : {}),
       ...(providerNativeActivity.changedFiles
         ? { changedFiles: [...providerNativeActivity.changedFiles] }
         : {}),

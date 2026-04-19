@@ -5,6 +5,7 @@ import {
   CloudIcon,
   FolderIcon,
   GitPullRequestIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -105,7 +106,16 @@ import {
 } from "./desktopUpdate.logic";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
-import { Menu, MenuGroup, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "./ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "./ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import {
   SidebarContent,
@@ -140,6 +150,7 @@ import {
 } from "./Sidebar.logic";
 import { sortThreads } from "../lib/threadSort";
 import { SidebarUpdatePill } from "./sidebar/SidebarUpdatePill";
+import { ProjectFolderPicker } from "./sidebar/ProjectFolderPicker";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { CommandDialogTrigger } from "./ui/command";
 import { readEnvironmentApi } from "../environmentApi";
@@ -1321,6 +1332,58 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     [suppressProjectClickAfterDragRef, suppressProjectClickForContextMenuRef],
   );
 
+  const handleRemoveProject = useCallback(async () => {
+    if (projectThreads.length > 0) {
+      toastManager.add({
+        type: "warning",
+        title: "Project is not empty",
+        description: "Delete all threads in this project before removing it.",
+      });
+      return;
+    }
+
+    const api = readLocalApi();
+    const confirmed = api
+      ? await api.dialogs.confirm(`Remove project "${project.name}"?`)
+      : window.confirm(`Remove project "${project.name}"?`);
+    if (!confirmed) return;
+
+    try {
+      const projectDraftThread = getDraftThreadByProjectRef(
+        scopeProjectRef(project.environmentId, project.id),
+      );
+      if (projectDraftThread) {
+        clearComposerDraftForThread(projectDraftThread.draftId);
+      }
+      clearProjectDraftThreadId(scopeProjectRef(project.environmentId, project.id));
+      const projectApi = readEnvironmentApi(project.environmentId);
+      if (!projectApi) {
+        throw new Error("Project API unavailable.");
+      }
+      await projectApi.orchestration.dispatchCommand({
+        type: "project.delete",
+        commandId: newCommandId(),
+        projectId: project.id,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error removing project.";
+      console.error("Failed to remove project", { projectId: project.id, error });
+      toastManager.add({
+        type: "error",
+        title: `Failed to remove "${project.name}"`,
+        description: message,
+      });
+    }
+  }, [
+    clearComposerDraftForThread,
+    clearProjectDraftThreadId,
+    getDraftThreadByProjectRef,
+    project.environmentId,
+    project.id,
+    project.name,
+    projectThreads.length,
+  ]);
+
   const handleProjectButtonContextMenu = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
@@ -1343,61 +1406,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           copyPathToClipboard(project.cwd, { path: project.cwd });
           return;
         }
-        if (clicked !== "delete") return;
-
-        if (projectThreads.length > 0) {
-          toastManager.add({
-            type: "warning",
-            title: "Project is not empty",
-            description: "Delete all threads in this project before removing it.",
-          });
-          return;
-        }
-
-        const confirmed = await api.dialogs.confirm(`Remove project "${project.name}"?`);
-        if (!confirmed) return;
-
-        try {
-          const projectDraftThread = getDraftThreadByProjectRef(
-            scopeProjectRef(project.environmentId, project.id),
-          );
-          if (projectDraftThread) {
-            clearComposerDraftForThread(projectDraftThread.draftId);
-          }
-          clearProjectDraftThreadId(scopeProjectRef(project.environmentId, project.id));
-          const projectApi = readEnvironmentApi(project.environmentId);
-          if (!projectApi) {
-            throw new Error("Project API unavailable.");
-          }
-          await projectApi.orchestration.dispatchCommand({
-            type: "project.delete",
-            commandId: newCommandId(),
-            projectId: project.id,
-          });
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : "Unknown error removing project.";
-          console.error("Failed to remove project", { projectId: project.id, error });
-          toastManager.add({
-            type: "error",
-            title: `Failed to remove "${project.name}"`,
-            description: message,
-          });
+        if (clicked === "delete") {
+          await handleRemoveProject();
         }
       })();
     },
-    [
-      clearComposerDraftForThread,
-      clearProjectDraftThreadId,
-      copyPathToClipboard,
-      getDraftThreadByProjectRef,
-      project.cwd,
-      project.environmentId,
-      project.id,
-      project.name,
-      projectThreads.length,
-      suppressProjectClickForContextMenuRef,
-    ],
+    [copyPathToClipboard, handleRemoveProject, project.cwd, suppressProjectClickForContextMenuRef],
   );
 
   const navigateToThread = useCallback(
@@ -1766,7 +1780,37 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         <Tooltip>
           <TooltipTrigger
             render={
-              <div className="pointer-events-none absolute top-1 right-1.5 opacity-0 transition-opacity duration-150 group-hover/project-header:pointer-events-auto group-hover/project-header:opacity-100 group-focus-within/project-header:pointer-events-auto group-focus-within/project-header:opacity-100">
+              <div className="absolute top-1 right-1.5 flex items-center gap-1 pointer-events-auto opacity-100 sm:pointer-events-none sm:opacity-0 sm:transition-opacity sm:duration-150 sm:group-hover/project-header:pointer-events-auto sm:group-hover/project-header:opacity-100 sm:group-focus-within/project-header:pointer-events-auto sm:group-focus-within/project-header:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
+                <Menu>
+                  <MenuTrigger
+                    aria-label={`Project actions for ${project.name}`}
+                    data-testid="project-actions-button"
+                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 hover:bg-secondary hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <MoreHorizontalIcon className="size-3.5" />
+                  </MenuTrigger>
+                  <MenuPopup align="end" side="bottom" className="min-w-44">
+                    <MenuGroup>
+                      <MenuItem
+                        onClick={() => copyPathToClipboard(project.cwd, { path: project.cwd })}
+                      >
+                        Copy Project Path
+                      </MenuItem>
+                    </MenuGroup>
+                    <MenuSeparator />
+                    <MenuGroup>
+                      <MenuItem
+                        variant="destructive"
+                        disabled={projectThreads.length > 0}
+                        onClick={() => {
+                          void handleRemoveProject();
+                        }}
+                      >
+                        Remove project
+                      </MenuItem>
+                    </MenuGroup>
+                  </MenuPopup>
+                </Menu>
                 <button
                   type="button"
                   aria-label={`Create new thread in ${project.name}`}
@@ -2033,12 +2077,18 @@ interface SidebarProjectsContentProps {
   projectSortOrder: SidebarProjectSortOrder;
   threadSortOrder: SidebarThreadSortOrder;
   updateSettings: ReturnType<typeof useUpdateSettings>["updateSettings"];
+  addingProject: boolean;
+  activeEnvironmentId: EnvironmentId | null;
   shouldShowProjectPathEntry: boolean;
+  shouldShowInlineFolderPicker: boolean;
   handleStartAddProject: () => void;
   isElectron: boolean;
   isPickingFolder: boolean;
   isAddingProject: boolean;
   handlePickFolder: () => Promise<void>;
+  addProjectFromInput: (rawCwd: string) => Promise<void>;
+  handleUseManualProjectPathEntry: () => void;
+  handleUseProjectFolderPicker: () => void;
   addProjectInputRef: React.RefObject<HTMLInputElement | null>;
   addProjectError: string | null;
   newCwd: string;
@@ -2085,12 +2135,18 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     projectSortOrder,
     threadSortOrder,
     updateSettings,
+    addingProject,
+    activeEnvironmentId,
     shouldShowProjectPathEntry,
+    shouldShowInlineFolderPicker,
     handleStartAddProject,
     isElectron,
     isPickingFolder,
     isAddingProject,
     handlePickFolder,
+    addProjectFromInput,
+    handleUseManualProjectPathEntry,
+    handleUseProjectFolderPicker,
     addProjectInputRef,
     addProjectError,
     newCwd,
@@ -2223,8 +2279,8 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                 render={
                   <button
                     type="button"
-                    aria-label={shouldShowProjectPathEntry ? "Cancel add project" : "Add project"}
-                    aria-pressed={shouldShowProjectPathEntry}
+                    aria-label={addingProject ? "Cancel add project" : "Add project"}
+                    aria-pressed={addingProject}
                     className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
                     onClick={handleStartAddProject}
                   />
@@ -2232,16 +2288,31 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
               >
                 <PlusIcon
                   className={`size-3.5 transition-transform duration-150 ${
-                    shouldShowProjectPathEntry ? "rotate-45" : "rotate-0"
+                    addingProject ? "rotate-45" : "rotate-0"
                   }`}
                 />
               </TooltipTrigger>
               <TooltipPopup side="right">
-                {shouldShowProjectPathEntry ? "Cancel add project" : "Add project"}
+                {addingProject ? "Cancel add project" : "Add project"}
               </TooltipPopup>
             </Tooltip>
           </div>
         </div>
+        {shouldShowInlineFolderPicker && (
+          <div className="mb-2 px-1">
+            <ProjectFolderPicker
+              environmentId={activeEnvironmentId}
+              disabled={isAddingProject}
+              onPickDirectory={(cwd) => addProjectFromInput(cwd)}
+              onUseManualPath={handleUseManualProjectPathEntry}
+            />
+            {addProjectError && (
+              <p className="mt-1 px-0.5 text-[11px] leading-tight text-red-400">
+                {addProjectError}
+              </p>
+            )}
+          </div>
+        )}
         {shouldShowProjectPathEntry && (
           <div className="mb-2 px-1">
             {isElectron && (
@@ -2283,6 +2354,15 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                 {addProjectError}
               </p>
             )}
+            <div className="pt-1.5 text-right">
+              <button
+                type="button"
+                className="text-[11px] text-muted-foreground/70 transition-colors hover:text-foreground"
+                onClick={handleUseProjectFolderPicker}
+              >
+                Browse folders instead
+              </button>
+            </div>
           </div>
         )}
 
@@ -2359,7 +2439,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
           </SidebarMenu>
         )}
 
-        {projectsLength === 0 && !shouldShowProjectPathEntry && (
+        {projectsLength === 0 && !addingProject && (
           <div className="px-2 pt-4 text-center text-xs text-muted-foreground/60">
             No projects yet
           </div>
@@ -2392,6 +2472,7 @@ export default function Sidebar() {
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
   const keybindings = useServerKeybindings();
   const [addingProject, setAddingProject] = useState(false);
+  const [showManualProjectPathEntry, setShowManualProjectPathEntry] = useState(false);
   const [newCwd, setNewCwd] = useState("");
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [isAddingProject, setIsAddingProject] = useState(false);
@@ -2411,7 +2492,9 @@ export default function Sidebar() {
   const isLinuxDesktop = isElectron && isLinuxPlatform(navigator.platform);
   const platform = navigator.platform;
   const shouldBrowseForProjectImmediately = isElectron && !isLinuxDesktop;
-  const shouldShowProjectPathEntry = addingProject && !shouldBrowseForProjectImmediately;
+  const shouldShowProjectPicker = addingProject && !shouldBrowseForProjectImmediately;
+  const shouldShowProjectPathEntry = shouldShowProjectPicker && showManualProjectPathEntry;
+  const shouldShowInlineFolderPicker = shouldShowProjectPicker && !showManualProjectPathEntry;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const savedEnvironmentRegistry = useSavedEnvironmentRegistryStore((s) => s.byId);
   const savedEnvironmentRuntimeById = useSavedEnvironmentRuntimeStore((s) => s.byId);
@@ -2606,6 +2689,7 @@ export default function Sidebar() {
         setIsAddingProject(false);
         setNewCwd("");
         setAddProjectError(null);
+        setShowManualProjectPathEntry(false);
         setAddingProject(false);
       };
 
@@ -2697,8 +2781,24 @@ export default function Sidebar() {
       void handlePickFolder();
       return;
     }
-    setAddingProject((prev) => !prev);
+    setAddingProject((prev) => {
+      const next = !prev;
+      if (next) {
+        setShowManualProjectPathEntry(false);
+        setNewCwd("");
+      }
+      return next;
+    });
   };
+  const handleUseManualProjectPathEntry = useCallback(() => {
+    setShowManualProjectPathEntry(true);
+    setAddProjectError(null);
+  }, []);
+  const handleUseProjectFolderPicker = useCallback(() => {
+    setShowManualProjectPathEntry(false);
+    setAddProjectError(null);
+    setNewCwd("");
+  }, []);
 
   const navigateToThread = useCallback(
     (threadRef: ScopedThreadRef) => {
@@ -3212,12 +3312,18 @@ export default function Sidebar() {
             projectSortOrder={sidebarProjectSortOrder}
             threadSortOrder={sidebarThreadSortOrder}
             updateSettings={updateSettings}
+            addingProject={addingProject}
+            activeEnvironmentId={activeEnvironmentId}
             shouldShowProjectPathEntry={shouldShowProjectPathEntry}
+            shouldShowInlineFolderPicker={shouldShowInlineFolderPicker}
             handleStartAddProject={handleStartAddProject}
             isElectron={isElectron}
             isPickingFolder={isPickingFolder}
             isAddingProject={isAddingProject}
             handlePickFolder={handlePickFolder}
+            addProjectFromInput={addProjectFromInput}
+            handleUseManualProjectPathEntry={handleUseManualProjectPathEntry}
+            handleUseProjectFolderPicker={handleUseProjectFolderPicker}
             addProjectInputRef={addProjectInputRef}
             addProjectError={addProjectError}
             newCwd={newCwd}

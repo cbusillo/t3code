@@ -90,6 +90,7 @@ import {
   type TurnDiffSummary,
 } from "../types";
 import { useTheme } from "../hooks/useTheme";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
@@ -146,6 +147,7 @@ import { NoActiveThreadState } from "./NoActiveThreadState";
 import { resolveEffectiveEnvMode, resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
 import { ProviderStatusBanner } from "./chat/ProviderStatusBanner";
 import { ThreadErrorBanner } from "./chat/ThreadErrorBanner";
+import { Button } from "./ui/button";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   buildExpiredTerminalContextToastCopy,
@@ -413,6 +415,8 @@ interface PersistentThreadTerminalDrawerProps {
   threadRef: { environmentId: EnvironmentId; threadId: ThreadId };
   threadId: ThreadId;
   visible: boolean;
+  readOnly: boolean;
+  readOnlyReason: string | null;
   launchContext: PersistentTerminalLaunchContext | null;
   focusRequestId: number;
   splitShortcutLabel: string | undefined;
@@ -425,6 +429,8 @@ const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDra
   threadRef,
   threadId,
   visible,
+  readOnly,
+  readOnlyReason,
   launchContext,
   focusRequestId,
   splitShortcutLabel,
@@ -561,6 +567,8 @@ const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDra
         cwd={cwd}
         worktreePath={effectiveWorktreePath}
         runtimeEnv={runtimeEnv}
+        readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
         visible={visible}
         height={terminalState.terminalHeight}
         terminalIds={terminalState.terminalIds}
@@ -3165,11 +3173,81 @@ export default function ChatView(props: ChatViewProps) {
     }
     void onRevertToTurnCountRef.current(targetTurnCount);
   }, []);
+  const { copyToClipboard } = useCopyToClipboard<{ description: string }>({
+    onCopy: ({ description }) => {
+      toastManager.add({
+        type: "success",
+        title: description,
+      });
+    },
+    onError: (error, { description }) => {
+      toastManager.add({
+        type: "error",
+        title: description,
+        description: error.message,
+      });
+    },
+  });
 
   // Empty state: no active thread
   if (!activeThread) {
     return <NoActiveThreadState />;
   }
+
+  const sessionOwnership = activeThread.session?.ownership ?? {
+    owner: "web",
+    tuiResumeCommand: null,
+  };
+  const isEveryCodeThread =
+    activeThread.modelSelection.provider === "everyCode" ||
+    activeThread.session?.provider === "everyCode";
+  const isEveryCodeTuiOwned = isEveryCodeThread && sessionOwnership.owner === "tui";
+  const threadReadOnlyReason = isEveryCodeTuiOwned
+    ? "Every Code is currently owned by the TUI. Take over in web to edit here."
+    : null;
+
+  const handoffToTuiCommand = sessionOwnership.tuiResumeCommand;
+  const onCopyTuiResumeCommand = useCallback(() => {
+    if (!handoffToTuiCommand) {
+      return;
+    }
+    copyToClipboard(handoffToTuiCommand, { description: "TUI resume command copied" });
+  }, [copyToClipboard, handoffToTuiCommand]);
+
+  const onHandoffSession = useCallback(
+    async (target: "web" | "tui") => {
+      const api = readEnvironmentApi(environmentId);
+      if (!api || !activeThread || !isEveryCodeThread) {
+        return;
+      }
+
+      await api.orchestration.dispatchCommand({
+        type: "thread.session.handoff",
+        commandId: newCommandId(),
+        threadId: activeThread.id,
+        target,
+        createdAt: new Date().toISOString(),
+      });
+
+      if (target === "tui") {
+        if (handoffToTuiCommand) {
+          copyToClipboard(handoffToTuiCommand, { description: "TUI resume command copied" });
+        } else {
+          toastManager.add({
+            type: "success",
+            title: "Handed off to TUI",
+          });
+        }
+        return;
+      }
+
+      toastManager.add({
+        type: "success",
+        title: "Taken over in web",
+      });
+    },
+    [activeThread, copyToClipboard, environmentId, handoffToTuiCommand, isEveryCodeThread],
+  );
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
@@ -3221,6 +3299,33 @@ export default function ChatView(props: ChatViewProps) {
         error={activeThread.error}
         onDismiss={() => setThreadError(activeThread.id, null)}
       />
+      {isEveryCodeThread && (isEveryCodeTuiOwned || handoffToTuiCommand) ? (
+        <div className="border-b border-border/70 bg-muted/20 px-3 py-2 sm:px-5">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 text-sm text-muted-foreground">
+              {isEveryCodeTuiOwned
+                ? "Owned by TUI. This thread stays read-only here until you take it back in web."
+                : "Ready to continue in TUI when you want to hand this thread off."}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {handoffToTuiCommand ? (
+                <Button variant="outline" size="sm" onClick={onCopyTuiResumeCommand}>
+                  Copy TUI Command
+                </Button>
+              ) : null}
+              {isEveryCodeTuiOwned ? (
+                <Button size="sm" onClick={() => void onHandoffSession("web")}>
+                  Take Over in Web
+                </Button>
+              ) : handoffToTuiCommand ? (
+                <Button variant="outline" size="sm" onClick={() => void onHandoffSession("tui")}>
+                  Continue in TUI
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
       {/* Main content area with optional plan sidebar */}
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Chat column */}
@@ -3287,6 +3392,7 @@ export default function ChatView(props: ChatViewProps) {
               isConnecting={isConnecting}
               isSendBusy={isSendBusy}
               isPreparingWorktree={isPreparingWorktree}
+              readOnlyReason={threadReadOnlyReason}
               activePendingApproval={activePendingApproval}
               pendingApprovals={pendingApprovals}
               pendingUserInputs={pendingUserInputs}
@@ -3411,6 +3517,8 @@ export default function ChatView(props: ChatViewProps) {
           threadRef={mountedThreadRef}
           threadId={mountedThreadRef.threadId}
           visible={mountedThreadKey === activeThreadKey && terminalState.terminalOpen}
+          readOnly={mountedThreadKey === activeThreadKey && threadReadOnlyReason !== null}
+          readOnlyReason={mountedThreadKey === activeThreadKey ? threadReadOnlyReason : null}
           launchContext={
             mountedThreadKey === activeThreadKey ? (activeTerminalLaunchContext ?? null) : null
           }

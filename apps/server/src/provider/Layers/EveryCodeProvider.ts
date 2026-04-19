@@ -32,6 +32,7 @@ import {
   providerModelsFromSettings,
   spawnAndCollect,
 } from "../providerSnapshot";
+import { inspectProviderBinary } from "../providerBinary";
 import { EveryCodeProvider } from "../Services/EveryCodeProvider";
 import { ServerSettingsService } from "../../serverSettings";
 
@@ -126,6 +127,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
       Effect.map((settings) => settings.providers.everyCode),
     );
     const checkedAt = new Date().toISOString();
+    const binary = inspectProviderBinary({ configuredPath: everyCodeSettings.binaryPath });
     const pendingModels = providerModelsFromSettings(
       [],
       PROVIDER,
@@ -140,6 +142,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         checkedAt,
         models: pendingModels,
         probe: {
+          ...(binary ? { binary } : {}),
           installed: false,
           version: null,
           status: "warning",
@@ -162,6 +165,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         checkedAt,
         models: pendingModels,
         probe: {
+          ...(binary ? { binary } : {}),
           installed: !isCommandMissingCause(error),
           version: null,
           status: "error",
@@ -180,6 +184,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         checkedAt,
         models: pendingModels,
         probe: {
+          ...(binary ? { binary } : {}),
           installed: true,
           version: null,
           status: "error",
@@ -200,6 +205,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         checkedAt,
         models: pendingModels,
         probe: {
+          ...(binary ? { binary } : {}),
           installed: true,
           version: parsedVersion,
           status: "error",
@@ -228,6 +234,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         checkedAt,
         models: resolvedModels,
         probe: {
+          ...(binary ? { binary } : {}),
           installed: true,
           version: parsedVersion,
           status: "warning",
@@ -248,6 +255,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
         interactionModes: discovery.supportsTurnStart ? ["default", "plan"] : ["default"],
       },
       probe: {
+        ...(binary ? { binary } : {}),
         installed: true,
         version: parsedVersion,
         status: authProbe.status,
@@ -260,6 +268,7 @@ export const checkEveryCodeProviderStatus = Effect.fn("checkEveryCodeProviderSta
 
 const makePendingEveryCodeProvider = (everyCodeSettings: EveryCodeSettings): ServerProvider => {
   const checkedAt = new Date().toISOString();
+  const binary = inspectProviderBinary({ configuredPath: everyCodeSettings.binaryPath });
   const models = providerModelsFromSettings(
     [],
     PROVIDER,
@@ -274,6 +283,7 @@ const makePendingEveryCodeProvider = (everyCodeSettings: EveryCodeSettings): Ser
       checkedAt,
       models,
       probe: {
+        ...(binary ? { binary } : {}),
         installed: false,
         version: null,
         status: "warning",
@@ -289,6 +299,7 @@ const makePendingEveryCodeProvider = (everyCodeSettings: EveryCodeSettings): Ser
     checkedAt,
     models,
     probe: {
+      ...(binary ? { binary } : {}),
       installed: false,
       version: null,
       status: "warning",

@@ -204,6 +204,64 @@ function getProviderVersionLabel(version: string | null | undefined) {
   return version.startsWith("v") ? version : `v${version}`;
 }
 
+function getProviderBinaryRevisionLabel(binary: ServerProvider["binary"] | null | undefined) {
+  if (!binary) {
+    return null;
+  }
+
+  const suffix = binary.dirty ? " (dirty)" : "";
+  if (binary.branch && binary.revision) {
+    return `${binary.branch} @ ${binary.revision}${suffix}`;
+  }
+  if (binary.revision) {
+    return `${binary.revision}${suffix}`;
+  }
+  if (binary.branch) {
+    return `${binary.branch}${suffix}`;
+  }
+  return binary.dirty ? `Dirty working tree${suffix}` : null;
+}
+
+function ProviderBinaryDetails({
+  binary,
+}: {
+  binary: ServerProvider["binary"] | null | undefined;
+}) {
+  if (!binary) {
+    return null;
+  }
+
+  const revisionLabel = getProviderBinaryRevisionLabel(binary);
+  if (!binary.resolvedPath && !binary.repositoryRoot && !revisionLabel) {
+    return null;
+  }
+
+  return (
+    <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+      {binary.resolvedPath ? (
+        <div>
+          <span className="font-medium text-foreground/80">Resolved executable:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">{binary.resolvedPath}</code>
+        </div>
+      ) : null}
+      {binary.repositoryRoot ? (
+        <div>
+          <span className="font-medium text-foreground/80">Repository:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">
+            {binary.repositoryRoot}
+          </code>
+        </div>
+      ) : null}
+      {revisionLabel ? (
+        <div>
+          <span className="font-medium text-foreground/80">Revision:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">{revisionLabel}</code>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ProviderLastChecked({ lastCheckedAt }: { lastCheckedAt: string | null }) {
   useRelativeTimeTick();
   const lastCheckedRelative = lastCheckedAt ? formatRelativeTime(lastCheckedAt) : null;
@@ -682,6 +740,7 @@ export function GeneralSettingsPanel() {
       providerConfig,
       statusStyle: PROVIDER_STATUS_STYLES[statusKey],
       summary,
+      binary: liveProvider?.binary ?? null,
       versionLabel: getProviderVersionLabel(liveProvider?.version),
     };
   });
@@ -1152,6 +1211,7 @@ export function GeneralSettingsPanel() {
                         <span className="mt-1 block text-xs text-muted-foreground">
                           {providerCard.binaryDescription}
                         </span>
+                        <ProviderBinaryDetails binary={providerCard.binary} />
                       </label>
                     </div>
 

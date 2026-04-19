@@ -49,6 +49,9 @@ export const hydrateCachedProvider = (input: {
       input.cachedProvider.provider,
       input.cachedProvider.capabilities ?? input.fallbackProvider.capabilities,
     ),
+    ...((input.cachedProvider.binary ?? input.fallbackProvider.binary)
+      ? { binary: input.cachedProvider.binary ?? input.fallbackProvider.binary }
+      : {}),
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,
   };

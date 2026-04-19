@@ -36,6 +36,13 @@ import {
 } from "./types";
 import { resolveEnvironmentHttpUrl } from "./environments/runtime";
 import { sanitizeThreadErrorMessage } from "./rpc/transportError";
+import {
+  derivePendingApprovals,
+  derivePendingUserInputs,
+  findSidebarProposedPlan,
+  hasActionableProposedPlan,
+  isLatestTurnSettled,
+} from "./session-logic";
 import { getThreadFromEnvironmentState } from "./threadDerivation";
 
 export interface EnvironmentState {
@@ -143,10 +150,15 @@ function mapProjectScripts(scripts: ReadonlyArray<Project["scripts"][number]>): 
 }
 
 function mapSession(session: OrchestrationSession): ThreadSession {
+  const ownership = session.ownership ?? { owner: "web", tuiResumeCommand: null };
   return {
     provider: toLegacyProvider(session.providerName),
     status: toLegacySessionStatus(session.status),
     orchestrationStatus: session.status,
+    ownership: {
+      owner: ownership.owner,
+      tuiResumeCommand: ownership.tuiResumeCommand,
+    },
     activeTurnId: session.activeTurnId ?? undefined,
     createdAt: session.updatedAt,
     updatedAt: session.updatedAt,
@@ -366,15 +378,40 @@ function threadSessionsEqual(
 ): boolean {
   if (left === right) return true;
   if (left == null || right == null) return false;
+  const leftOwnership = left.ownership ?? { owner: "web", tuiResumeCommand: null };
+  const rightOwnership = right.ownership ?? { owner: "web", tuiResumeCommand: null };
   return (
     left.provider === right.provider &&
     left.status === right.status &&
     left.orchestrationStatus === right.orchestrationStatus &&
+    leftOwnership.owner === rightOwnership.owner &&
+    leftOwnership.tuiResumeCommand === rightOwnership.tuiResumeCommand &&
     left.activeTurnId === right.activeTurnId &&
     left.createdAt === right.createdAt &&
     left.updatedAt === right.updatedAt &&
     left.lastError === right.lastError
   );
+}
+
+function proposedPlansEqual(
+  left: ReadonlyArray<ProposedPlan> | undefined,
+  right: ReadonlyArray<ProposedPlan>,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || left.length !== right.length) return false;
+  return left.every((plan, index) => {
+    const nextPlan = right[index];
+    return (
+      nextPlan !== undefined &&
+      plan.id === nextPlan.id &&
+      plan.turnId === nextPlan.turnId &&
+      plan.planMarkdown === nextPlan.planMarkdown &&
+      plan.implementedAt === nextPlan.implementedAt &&
+      plan.implementationThreadId === nextPlan.implementationThreadId &&
+      plan.createdAt === nextPlan.createdAt &&
+      plan.updatedAt === nextPlan.updatedAt
+    );
+  });
 }
 
 function sidebarThreadSummariesEqual(
@@ -562,17 +599,40 @@ function ensureThreadRegistered(
  * the active thread has up-to-date state even if the shell stream event
  * hasn't arrived yet (both streams use structural equality checks to avoid
  * unnecessary re-renders when delivering equivalent data).
- * Does NOT write sidebarThreadSummaryById — that is shell-stream-only.
+ * May also refresh sidebarThreadSummaryById for the focused thread when detail
+ * content can derive more accurate pending-approval / pending-input /
+ * actionable-plan badges than the shell stream, but only when the detail
+ * snapshot is not older than the existing sidebar summary.
  */
 function writeThreadState(
   state: EnvironmentState,
   nextThread: Thread,
   previousThread?: Thread,
 ): EnvironmentState {
+  const previousSummary = state.sidebarThreadSummaryById[nextThread.id];
+  const detailUpdatedAtComparison = compareOptionalIsoDateTimes(
+    previousThread?.updatedAt,
+    nextThread.updatedAt,
+  );
+  const summaryUpdatedAtComparison = compareOptionalIsoDateTimes(
+    previousSummary?.updatedAt,
+    nextThread.updatedAt,
+  );
+  if (
+    (detailUpdatedAtComparison !== null && detailUpdatedAtComparison > 0) ||
+    (summaryUpdatedAtComparison !== null && summaryUpdatedAtComparison > 0)
+  ) {
+    return state;
+  }
+
   const nextShell = toThreadShell(nextThread);
   const nextTurnState = toThreadTurnState(nextThread);
   const previousShell = state.threadShellById[nextThread.id];
   const previousTurnState = state.threadTurnStateById[nextThread.id];
+  const proposedPlansChanged = !proposedPlansEqual(
+    previousThread?.proposedPlans,
+    nextThread.proposedPlans,
+  );
 
   let nextState = ensureThreadRegistered(
     state,
@@ -641,7 +701,7 @@ function writeThreadState(
     };
   }
 
-  if (previousThread?.proposedPlans !== nextThread.proposedPlans) {
+  if (proposedPlansChanged) {
     const nextProposedPlanSlice = buildProposedPlanSlice(nextThread);
     nextState = {
       ...nextState,
@@ -671,7 +731,237 @@ function writeThreadState(
     };
   }
 
+  if (previousSummary) {
+    const nextActionablePlan = deriveDetailSidebarActionablePlan({
+      state,
+      nextThread,
+    });
+    const nextSummary: SidebarThreadSummary = {
+      ...previousSummary,
+      title: nextThread.title,
+      interactionMode: nextThread.interactionMode,
+      session: nextThread.session,
+      archivedAt: nextThread.archivedAt,
+      updatedAt: nextThread.updatedAt,
+      latestTurn: nextThread.latestTurn,
+      branch: nextThread.branch,
+      worktreePath: nextThread.worktreePath,
+      hasPendingApprovals: derivePendingApprovals(nextThread.activities).length > 0,
+      hasPendingUserInput: derivePendingUserInputs(nextThread.activities).length > 0,
+      hasActionableProposedPlan:
+        nextActionablePlan === null
+          ? previousSummary.hasActionableProposedPlan
+          : nextActionablePlan,
+    };
+
+    if (!sidebarThreadSummariesEqual(previousSummary, nextSummary)) {
+      nextState = {
+        ...nextState,
+        sidebarThreadSummaryById: {
+          ...nextState.sidebarThreadSummaryById,
+          [nextThread.id]: nextSummary,
+        },
+      };
+    }
+  }
+
+  if (proposedPlansChanged) {
+    nextState = refreshDependentSidebarActionablePlanBadges(nextState, nextThread.id);
+  }
+
   return nextState;
+}
+
+function compareOptionalIsoDateTimes(left?: string, right?: string): number | null {
+  if (left === undefined || right === undefined) {
+    return left === right ? 0 : null;
+  }
+
+  return left.localeCompare(right);
+}
+
+function preserveSidebarDerivedState(
+  state: EnvironmentState,
+  previousSummary: SidebarThreadSummary | undefined,
+  nextSummary: SidebarThreadSummary,
+): SidebarThreadSummary {
+  if (!previousSummary) {
+    return nextSummary;
+  }
+
+  const updatedAtComparison = compareOptionalIsoDateTimes(
+    previousSummary.updatedAt,
+    nextSummary.updatedAt,
+  );
+  if (updatedAtComparison !== null && updatedAtComparison < 0) {
+    return nextSummary;
+  }
+
+  if (updatedAtComparison === 0) {
+    const detailThread = getThreadFromEnvironmentState(state, nextSummary.id);
+    const detailHasActivities = nextSummary.id in state.activityIdsByThreadId;
+    const detailActionablePlan = detailThread
+      ? deriveDetailSidebarActionablePlan({
+          state,
+          nextThread: detailThread,
+        })
+      : null;
+    return {
+      ...nextSummary,
+      hasPendingApprovals:
+        detailHasActivities &&
+        detailThread &&
+        derivePendingApprovals(detailThread.activities).length > 0
+          ? true
+          : nextSummary.hasPendingApprovals,
+      hasPendingUserInput:
+        detailHasActivities &&
+        detailThread &&
+        derivePendingUserInputs(detailThread.activities).length > 0
+          ? true
+          : nextSummary.hasPendingUserInput,
+      hasActionableProposedPlan:
+        detailActionablePlan === null
+          ? nextSummary.hasActionableProposedPlan
+          : detailActionablePlan,
+    };
+  }
+
+  return previousSummary;
+}
+
+function hasLoadedThreadProposedPlanDetail(state: EnvironmentState, threadId: ThreadId): boolean {
+  return threadId in state.proposedPlanIdsByThreadId;
+}
+
+function deriveDetailSidebarActionablePlan(input: {
+  state: EnvironmentState;
+  nextThread: Thread;
+}): boolean | null {
+  const latestTurnSettled = isLatestTurnSettled(
+    input.nextThread.latestTurn,
+    input.nextThread.session,
+  );
+  const sourceProposedPlan = input.nextThread.latestTurn?.sourceProposedPlan;
+
+  if (
+    !latestTurnSettled &&
+    sourceProposedPlan &&
+    sourceProposedPlan.threadId !== input.nextThread.id
+  ) {
+    const sourceThread = getThreadFromEnvironmentState(input.state, sourceProposedPlan.threadId);
+    const sourcePlanDetailLoaded = hasLoadedThreadProposedPlanDetail(
+      input.state,
+      sourceProposedPlan.threadId,
+    );
+    const sourcePlan = sourceThread?.proposedPlans.find(
+      (plan) => plan.id === sourceProposedPlan.planId,
+    );
+    const localFallback = hasActionableProposedPlan(
+      findSidebarProposedPlan({
+        threads: [input.nextThread],
+        latestTurn: input.nextThread.latestTurn,
+        latestTurnSettled,
+        threadId: input.nextThread.id,
+      }),
+    );
+
+    if (sourceThread && sourcePlan) {
+      return hasActionableProposedPlan(
+        findSidebarProposedPlan({
+          threads: [input.nextThread, sourceThread],
+          latestTurn: input.nextThread.latestTurn,
+          latestTurnSettled,
+          threadId: input.nextThread.id,
+        }),
+      );
+    }
+
+    if (sourceThread && !sourcePlanDetailLoaded) {
+      return localFallback ? true : null;
+    }
+
+    if (sourceThread) {
+      return localFallback;
+    }
+
+    return localFallback ? true : null;
+  }
+
+  return hasActionableProposedPlan(
+    findSidebarProposedPlan({
+      threads: [input.nextThread],
+      latestTurn: input.nextThread.latestTurn,
+      latestTurnSettled,
+      threadId: input.nextThread.id,
+    }),
+  );
+}
+
+function refreshDependentSidebarActionablePlanBadges(
+  state: EnvironmentState,
+  sourceThreadId: ThreadId,
+  options?: {
+    sourceMissingIsFinal?: boolean;
+  },
+): EnvironmentState {
+  let nextSidebarThreadSummaryById: EnvironmentState["sidebarThreadSummaryById"] | null = null;
+
+  for (const threadId of state.threadIds) {
+    if (threadId === sourceThreadId) {
+      continue;
+    }
+
+    const summary = state.sidebarThreadSummaryById[threadId];
+    if (!summary) {
+      continue;
+    }
+
+    const thread = getThreadFromEnvironmentState(state, threadId);
+    if (!thread?.latestTurn?.sourceProposedPlan) {
+      continue;
+    }
+
+    if (thread.latestTurn.sourceProposedPlan.threadId !== sourceThreadId) {
+      continue;
+    }
+
+    const nextActionablePlan =
+      options?.sourceMissingIsFinal && !state.threadShellById[sourceThreadId]
+        ? hasActionableProposedPlan(
+            findSidebarProposedPlan({
+              threads: [thread],
+              latestTurn: thread.latestTurn,
+              latestTurnSettled: isLatestTurnSettled(thread.latestTurn, thread.session),
+              threadId: thread.id,
+            }),
+          )
+        : deriveDetailSidebarActionablePlan({
+            state,
+            nextThread: thread,
+          });
+    if (nextActionablePlan === null || nextActionablePlan === summary.hasActionableProposedPlan) {
+      continue;
+    }
+
+    if (!nextSidebarThreadSummaryById) {
+      nextSidebarThreadSummaryById = { ...state.sidebarThreadSummaryById };
+    }
+
+    nextSidebarThreadSummaryById[threadId] = {
+      ...summary,
+      hasActionableProposedPlan: nextActionablePlan,
+    };
+  }
+
+  if (!nextSidebarThreadSummaryById) {
+    return state;
+  }
+
+  return {
+    ...state,
+    sidebarThreadSummaryById: nextSidebarThreadSummaryById,
+  };
 }
 
 /**
@@ -695,6 +985,16 @@ function writeThreadShellState(
   },
 ): EnvironmentState {
   const previousShell = state.threadShellById[nextThread.shell.id];
+  const shellUpdatedAtComparison = compareOptionalIsoDateTimes(
+    previousShell?.updatedAt,
+    nextThread.shell.updatedAt,
+  );
+  const shouldApplyShellSnapshot =
+    shellUpdatedAtComparison === null || shellUpdatedAtComparison <= 0;
+
+  if (!shouldApplyShellSnapshot) {
+    return state;
+  }
 
   let nextState = ensureThreadRegistered(
     state,
@@ -737,22 +1037,75 @@ function writeThreadShellState(
     };
   }
 
-  if (
-    !sidebarThreadSummariesEqual(
-      state.sidebarThreadSummaryById[nextThread.shell.id],
-      nextThread.summary,
-    )
-  ) {
+  const previousSummary = state.sidebarThreadSummaryById[nextThread.shell.id];
+  const nextSummary = preserveSidebarDerivedState(nextState, previousSummary, nextThread.summary);
+
+  if (!sidebarThreadSummariesEqual(previousSummary, nextSummary)) {
     nextState = {
       ...nextState,
       sidebarThreadSummaryById: {
         ...nextState.sidebarThreadSummaryById,
-        [nextThread.shell.id]: nextThread.summary,
+        [nextThread.shell.id]: nextSummary,
       },
     };
   }
 
   return nextState;
+}
+
+function buildThreadOrderingFromShellSnapshot(
+  state: EnvironmentState,
+  threads: ReadonlyArray<OrchestrationShellSnapshot["threads"][number]>,
+  environmentId: EnvironmentId,
+): Pick<EnvironmentState, "threadIds" | "threadIdsByProjectId"> {
+  const applicableThreadIds: ThreadId[] = [];
+  const threadIdsByProjectId: Record<ProjectId, ThreadId[]> = {};
+  const snapshotThreadIds = new Set<ThreadId>();
+  const applicableThreadIdSet = new Set<ThreadId>();
+  const projectIdByThreadId: Record<ThreadId, ProjectId> = {};
+
+  for (const thread of threads) {
+    const mappedThread = mapThreadShell(thread, environmentId);
+    snapshotThreadIds.add(mappedThread.shell.id);
+    const previousShell = state.threadShellById[mappedThread.shell.id];
+    const shellUpdatedAtComparison = compareOptionalIsoDateTimes(
+      previousShell?.updatedAt,
+      mappedThread.shell.updatedAt,
+    );
+    const shouldApplyShellSnapshot =
+      shellUpdatedAtComparison === null || shellUpdatedAtComparison <= 0;
+    const projectId =
+      !shouldApplyShellSnapshot && previousShell
+        ? previousShell.projectId
+        : mappedThread.shell.projectId;
+    projectIdByThreadId[mappedThread.shell.id] = projectId;
+
+    if (shouldApplyShellSnapshot) {
+      applicableThreadIds.push(mappedThread.shell.id);
+      applicableThreadIdSet.add(mappedThread.shell.id);
+    }
+  }
+
+  const staleRetainedThreadIds = state.threadIds.filter(
+    (threadId) => snapshotThreadIds.has(threadId) && !applicableThreadIdSet.has(threadId),
+  );
+  const threadIds = [...applicableThreadIds, ...staleRetainedThreadIds];
+
+  for (const threadId of threadIds) {
+    const projectId = projectIdByThreadId[threadId];
+    if (!projectId) {
+      continue;
+    }
+    threadIdsByProjectId[projectId] = appendId(
+      threadIdsByProjectId[projectId] ?? EMPTY_THREAD_IDS,
+      threadId,
+    );
+  }
+
+  return {
+    threadIds,
+    threadIdsByProjectId,
+  };
 }
 
 function retainThreadScopedRecord<T>(
@@ -802,23 +1155,27 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
   const { [threadId]: _removedSidebarSummary, ...sidebarThreadSummaryById } =
     state.sidebarThreadSummaryById;
 
-  return {
-    ...state,
-    threadIds: nextThreadIds,
-    threadIdsByProjectId: nextThreadIdsByProjectId,
-    threadShellById,
-    threadSessionById,
-    threadTurnStateById,
-    messageIdsByThreadId,
-    messageByThreadId,
-    activityIdsByThreadId,
-    activityByThreadId,
-    proposedPlanIdsByThreadId,
-    proposedPlanByThreadId,
-    turnDiffIdsByThreadId,
-    turnDiffSummaryByThreadId,
-    sidebarThreadSummaryById,
-  };
+  return refreshDependentSidebarActionablePlanBadges(
+    {
+      ...state,
+      threadIds: nextThreadIds,
+      threadIdsByProjectId: nextThreadIdsByProjectId,
+      threadShellById,
+      threadSessionById,
+      threadTurnStateById,
+      messageIdsByThreadId,
+      messageByThreadId,
+      activityIdsByThreadId,
+      activityByThreadId,
+      proposedPlanIdsByThreadId,
+      proposedPlanByThreadId,
+      turnDiffIdsByThreadId,
+      turnDiffSummaryByThreadId,
+      sidebarThreadSummaryById,
+    },
+    threadId,
+    { sourceMissingIsFinal: true },
+  );
 }
 
 function checkpointStatusToLatestTurnState(status: "ready" | "missing" | "error") {
@@ -1076,15 +1433,23 @@ function syncEnvironmentShellSnapshot(
 ): EnvironmentState {
   const nextProjects = snapshot.projects.map((project) => mapProject(project, environmentId));
   const nextThreadIds = new Set(snapshot.threads.map((thread) => thread.id));
+  const removedThreadIds = state.threadIds.filter((threadId) => !nextThreadIds.has(threadId));
+  const nextThreadOrdering = buildThreadOrderingFromShellSnapshot(
+    state,
+    snapshot.threads,
+    environmentId,
+  );
   let nextState: EnvironmentState = {
     ...state,
     ...buildProjectState(nextProjects),
-    threadIds: [],
-    threadIdsByProjectId: {},
-    threadShellById: {},
-    threadSessionById: {},
-    threadTurnStateById: {},
-    sidebarThreadSummaryById: {},
+    ...nextThreadOrdering,
+    threadShellById: retainThreadScopedRecord(state.threadShellById, nextThreadIds),
+    threadSessionById: retainThreadScopedRecord(state.threadSessionById, nextThreadIds),
+    threadTurnStateById: retainThreadScopedRecord(state.threadTurnStateById, nextThreadIds),
+    sidebarThreadSummaryById: retainThreadScopedRecord(
+      state.sidebarThreadSummaryById,
+      nextThreadIds,
+    ),
     messageIdsByThreadId: retainThreadScopedRecord(state.messageIdsByThreadId, nextThreadIds),
     messageByThreadId: retainThreadScopedRecord(state.messageByThreadId, nextThreadIds),
     activityIdsByThreadId: retainThreadScopedRecord(state.activityIdsByThreadId, nextThreadIds),
@@ -1104,6 +1469,12 @@ function syncEnvironmentShellSnapshot(
 
   for (const thread of snapshot.threads) {
     nextState = writeThreadShellState(nextState, mapThreadShell(thread, environmentId));
+  }
+
+  for (const removedThreadId of removedThreadIds) {
+    nextState = refreshDependentSidebarActionablePlanBadges(nextState, removedThreadId, {
+      sourceMissingIsFinal: true,
+    });
   }
 
   return nextState;

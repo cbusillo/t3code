@@ -21,6 +21,8 @@ import type {
 import type {
   ProjectSearchEntriesInput,
   ProjectSearchEntriesResult,
+  ProjectBrowseDirectoriesInput,
+  ProjectBrowseDirectoriesResult,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "./project";
@@ -225,6 +227,9 @@ export interface EnvironmentApi {
     onEvent: (callback: (event: TerminalEvent) => void) => () => void;
   };
   projects: {
+    browseDirectories: (
+      input: ProjectBrowseDirectoriesInput,
+    ) => Promise<ProjectBrowseDirectoriesResult>;
     searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
     writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
   };

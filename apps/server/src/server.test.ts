@@ -100,6 +100,7 @@ import {
   type ServerEnvironmentShape,
 } from "./environment/Services/ServerEnvironment.ts";
 import { WorkspaceEntriesLive } from "./workspace/Layers/WorkspaceEntries.ts";
+import { WorkspaceDirectoryBrowserLive } from "./workspace/Layers/WorkspaceDirectoryBrowser.ts";
 import { WorkspaceFileSystemLive } from "./workspace/Layers/WorkspaceFileSystem.ts";
 import { WorkspacePathsLive } from "./workspace/Layers/WorkspacePaths.ts";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
@@ -168,6 +169,7 @@ const makeDefaultOrchestrationReadModel = () => {
 
 const workspaceAndProjectServicesLayer = Layer.mergeAll(
   WorkspacePathsLive,
+  WorkspaceDirectoryBrowserLive.pipe(Layer.provide(WorkspacePathsLive)),
   WorkspaceEntriesLive.pipe(Layer.provide(WorkspacePathsLive)),
   WorkspaceFileSystemLive.pipe(
     Layer.provide(WorkspacePathsLive),
@@ -2061,6 +2063,57 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assertInclude(
         result.failure.message,
         "Workspace root does not exist: /definitely/not/a/real/workspace/path",
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("routes websocket rpc projects.browseDirectories", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-project-browse-" });
+      yield* fs.makeDirectory(path.join(workspaceDir, "alpha"), { recursive: true });
+      yield* fs.makeDirectory(path.join(workspaceDir, "beta"), { recursive: true });
+      yield* fs.writeFileString(path.join(workspaceDir, "README.md"), "ignore files");
+
+      yield* buildAppUnderTest();
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const response = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.projectsBrowseDirectories]({
+            cwd: workspaceDir,
+          }),
+        ),
+      );
+
+      assert.equal(response.cwd, workspaceDir);
+      assert.deepStrictEqual(
+        response.entries.map((entry) => entry.name),
+        ["alpha", "beta"],
+      );
+      assert.equal(response.truncated, false);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("routes websocket rpc projects.browseDirectories errors", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const result = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.projectsBrowseDirectories]({
+            cwd: "/definitely/not/a/real/directory/path",
+          }),
+        ).pipe(Effect.result),
+      );
+
+      assertTrue(result._tag === "Failure");
+      assertTrue(result.failure._tag === "ProjectBrowseDirectoriesError");
+      assertInclude(
+        result.failure.message,
+        "Workspace root does not exist: /definitely/not/a/real/directory/path",
       );
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
