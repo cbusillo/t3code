@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 
 import type { ServerTuiSessionCatalogEntry } from "@t3tools/contracts";
 
-import { buildEveryCodeResumeCommand } from "./sessionOwnership.js";
+import { buildEveryCodeResumeCommand } from "./sessionOwnership.ts";
 
 const DEFAULT_TUI_SESSION_LIMIT = 12;
 

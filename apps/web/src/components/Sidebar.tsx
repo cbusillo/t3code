@@ -40,6 +40,7 @@ import {
   type ContextMenuItem,
   type DesktopUpdateState,
   ProjectId,
+  type ServerTuiSessionCatalogEntry,
   type ScopedThreadRef,
   type SidebarProjectGroupingMode,
   type ThreadEnvMode,
@@ -57,7 +58,10 @@ import {
   type SidebarProjectSortOrder,
   type SidebarThreadSortOrder,
 } from "@t3tools/contracts/settings";
-import { usePrimaryEnvironmentId } from "../environments/primary";
+import {
+  fetchPrimaryEnvironmentTuiSessions,
+  usePrimaryEnvironmentId,
+} from "../environments/primary";
 import { isElectron } from "../env";
 import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
 import { isTerminalFocused } from "../lib/terminalFocus";
@@ -225,6 +229,12 @@ function projectGroupingModeDescription(mode: SidebarProjectGroupingMode): strin
     case "separate":
       return "Every project path gets its own sidebar row.";
   }
+}
+
+function getPathLeaf(value: string): string {
+  const normalized = value.trim().replace(/[\\/]+$/, "");
+  const segments = normalized.split(/[\\/]+/).filter((segment) => segment.length > 0);
+  return segments.at(-1) ?? value;
 }
 
 function buildThreadJumpLabelMap(input: {
@@ -2445,6 +2455,8 @@ interface SidebarProjectsContentProps {
   archiveThread: ReturnType<typeof useThreadActions>["archiveThread"];
   deleteThread: ReturnType<typeof useThreadActions>["deleteThread"];
   sortedProjects: readonly SidebarProjectSnapshot[];
+  tuiSessions: readonly ServerTuiSessionCatalogEntry[];
+  tuiSessionsLoading: boolean;
   expandedThreadListsByProject: ReadonlySet<string>;
   activeRouteProjectKey: string | null;
   routeThreadKey: string | null;
@@ -2460,6 +2472,88 @@ interface SidebarProjectsContentProps {
   attachProjectListAutoAnimateRef: (node: HTMLElement | null) => void;
   projectsLength: number;
 }
+
+const SidebarTuiSessionsSection = memo(function SidebarTuiSessionsSection(props: {
+  sessions: readonly ServerTuiSessionCatalogEntry[];
+  isLoading: boolean;
+}) {
+  const { sessions, isLoading } = props;
+  const { copyToClipboard } = useCopyToClipboard<{ description: string }>({
+    onCopy: ({ description }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: description,
+        }),
+      );
+    },
+    onError: (error, { description }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: description,
+          description: error.message,
+        }),
+      );
+    },
+  });
+
+  if (!isLoading && sessions.length === 0) {
+    return null;
+  }
+
+  return (
+    <SidebarGroup className="px-2 pt-0 pb-2">
+      <div className="mb-1 flex items-center justify-between pl-2 pr-1.5">
+        <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
+          Recent TUI Sessions
+        </span>
+      </div>
+      {isLoading && sessions.length === 0 ? (
+        <div className="px-2 py-2 text-xs text-muted-foreground/60">Loading TUI sessions...</div>
+      ) : (
+        <SidebarMenu>
+          {sessions.map((session) => {
+            const title = getPathLeaf(session.displayCwd);
+            const secondaryText = session.lastUserSnippet ?? session.displayCwd;
+            return (
+              <SidebarMenuItem key={session.sessionId}>
+                <div className="flex items-start gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/60">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground/60" />
+                      <span className="truncate text-xs font-medium text-foreground">{title}</span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground/60">
+                        {formatRelativeTimeLabel(session.lastEventAt)}
+                      </span>
+                    </div>
+                    <div className="truncate pl-5 text-[11px] text-muted-foreground/60">
+                      {secondaryText}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 rounded-md px-2 text-[11px]"
+                      onClick={() =>
+                        copyToClipboard(session.resumeCommand, {
+                          description: "TUI resume command copied",
+                        })
+                      }
+                    >
+                      Copy
+                    </Button>
+                  </div>
+                </div>
+              </SidebarMenuItem>
+            );
+          })}
+        </SidebarMenu>
+      )}
+    </SidebarGroup>
+  );
+});
 
 const SidebarProjectsContent = memo(function SidebarProjectsContent(
   props: SidebarProjectsContentProps,
@@ -2485,6 +2579,8 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     archiveThread,
     deleteThread,
     sortedProjects,
+    tuiSessions,
+    tuiSessionsLoading,
     expandedThreadListsByProject,
     activeRouteProjectKey,
     routeThreadKey,
@@ -2568,6 +2664,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
           </Alert>
         </SidebarGroup>
       ) : null}
+      <SidebarTuiSessionsSection sessions={tuiSessions} isLoading={tuiSessionsLoading} />
       <SidebarGroup className="px-2 py-2">
         <div className="mb-1 flex items-center justify-between pl-2 pr-1.5">
           <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
@@ -2710,6 +2807,8 @@ export default function Sidebar() {
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
   const keybindings = useServerKeybindings();
   const openAddProjectCommandPalette = useCommandPaletteStore((store) => store.openAddProject);
+  const [tuiSessions, setTuiSessions] = useState<readonly ServerTuiSessionCatalogEntry[]>([]);
+  const [tuiSessionsLoading, setTuiSessionsLoading] = useState(true);
   const [expandedThreadListsByProject, setExpandedThreadListsByProject] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -2727,6 +2826,46 @@ export default function Sidebar() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const savedEnvironmentRegistry = useSavedEnvironmentRegistryStore((s) => s.byId);
   const savedEnvironmentRuntimeById = useSavedEnvironmentRuntimeStore((s) => s.byId);
+  const reloadTuiSessions = useCallback(async () => {
+    if (!primaryEnvironmentId) {
+      setTuiSessions([]);
+      setTuiSessionsLoading(false);
+      return;
+    }
+
+    setTuiSessionsLoading(true);
+    try {
+      const nextSessions = await fetchPrimaryEnvironmentTuiSessions();
+      setTuiSessions(nextSessions);
+    } catch (error) {
+      console.warn("Failed to load TUI sessions", error);
+      setTuiSessions([]);
+    } finally {
+      setTuiSessionsLoading(false);
+    }
+  }, [primaryEnvironmentId]);
+
+  useEffect(() => {
+    void reloadTuiSessions();
+  }, [reloadTuiSessions, pathname]);
+
+  useEffect(() => {
+    const handleWindowFocus = () => {
+      void reloadTuiSessions();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void reloadTuiSessions();
+      }
+    };
+
+    window.addEventListener("focus", handleWindowFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [reloadTuiSessions]);
   const orderedProjects = useMemo(() => {
     return orderItemsByPreferredIds({
       items: projects,
@@ -3337,6 +3476,8 @@ export default function Sidebar() {
             archiveThread={archiveThread}
             deleteThread={deleteThread}
             sortedProjects={sortedProjects}
+            tuiSessions={tuiSessions}
+            tuiSessionsLoading={tuiSessionsLoading}
             expandedThreadListsByProject={expandedThreadListsByProject}
             activeRouteProjectKey={activeRouteProjectKey}
             routeThreadKey={routeThreadKey}
