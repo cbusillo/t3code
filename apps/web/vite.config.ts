@@ -102,8 +102,8 @@ function resolveProxyAgent(target: string): http.Agent | https.Agent | undefined
 const devHttpProxyTarget = resolveDevHttpProxyTarget(configuredHttpUrl, configuredWsUrl);
 const devWsProxyTarget = resolveDevWsProxyTarget(configuredHttpUrl, configuredWsUrl);
 const devProxyAgent = devHttpProxyTarget ? resolveProxyAgent(devHttpProxyTarget) : undefined;
-const devProxy =
-  devHttpProxyTarget && devWsProxyTarget
+const devProxyEntries = {
+  ...(devHttpProxyTarget
     ? {
         "/.well-known": {
           target: devHttpProxyTarget,
@@ -120,13 +120,19 @@ const devProxy =
           ...(devProxyAgent ? { agent: devProxyAgent } : {}),
           changeOrigin: true,
         },
+      }
+    : {}),
+  ...(devWsProxyTarget
+    ? {
         "/ws": {
           target: devWsProxyTarget,
           changeOrigin: true,
           ws: true,
         },
       }
-    : undefined;
+    : {}),
+};
+const devProxy = Object.keys(devProxyEntries).length > 0 ? devProxyEntries : undefined;
 
 export default defineConfig({
   plugins: [
