@@ -19,7 +19,7 @@ type TestWindow = {
   desktopBridge?: DesktopBridge;
 };
 
-function installTestBrowser(url: string) {
+function installTestBrowser(url: string, options?: { readonly hasViteClient?: boolean }) {
   const testWindow: TestWindow = {
     location: new URL(url),
     history: {
@@ -30,7 +30,11 @@ function installTestBrowser(url: string) {
   };
 
   vi.stubGlobal("window", testWindow);
-  vi.stubGlobal("document", { title: "T3 Code" });
+  vi.stubGlobal("document", {
+    title: "T3 Code",
+    querySelector: (selector: string) =>
+      options?.hasViteClient === true && selector === 'script[src="/@vite/client"]' ? {} : null,
+  });
 
   return testWindow;
 }
@@ -212,6 +216,40 @@ describe("resolveInitialServerAuthGateState", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:5733/api/auth/session", {
+      credentials: "include",
+    });
+  });
+
+  it("uses the current origin for configured auth requests when served by the Vite dev server", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      sessionResponse({
+        authenticated: false,
+        auth: {
+          policy: "loopback-browser",
+          bootstrapMethods: ["one-time-token"],
+          sessionMethods: ["browser-session-cookie"],
+          sessionCookieName: "t3_session",
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("VITE_HTTP_URL", "http://192.168.1.3:13773");
+    vi.stubEnv("VITE_WS_URL", "ws://192.168.1.3:13773");
+    installTestBrowser("http://192.168.1.3:5733/", { hasViteClient: true });
+
+    const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "requires-auth",
+      auth: {
+        policy: "loopback-browser",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["browser-session-cookie"],
+        sessionCookieName: "t3_session",
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("http://192.168.1.3:5733/api/auth/session", {
       credentials: "include",
     });
   });

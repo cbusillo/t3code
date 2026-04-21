@@ -25,33 +25,6 @@ function swapBaseUrlProtocol(
   return url.toString();
 }
 
-function deriveWebSocketBaseUrl(httpBaseUrl: string): string {
-  const url = new URL(httpBaseUrl);
-  if (url.protocol === "http:") {
-    url.protocol = "ws:";
-  } else if (url.protocol === "https:") {
-    url.protocol = "wss:";
-  } else {
-    throw new Error(`Unsupported HTTP base URL protocol: ${url.protocol}`);
-  }
-  return url.toString();
-}
-
-function deriveBrowserAccessibleWebSocketBaseUrl(
-  httpBaseUrl: string,
-  configuredWsBaseUrl: string,
-): string {
-  const browserUrl = new URL(httpBaseUrl);
-  const wsUrl = new URL(normalizeBaseUrl(configuredWsBaseUrl));
-  if (browserUrl.protocol !== "http:" && browserUrl.protocol !== "https:") {
-    throw new Error(`Unsupported browser origin protocol: ${browserUrl.protocol}`);
-  }
-
-  wsUrl.protocol = browserUrl.protocol === "https:" || wsUrl.protocol === "wss:" ? "wss:" : "ws:";
-  wsUrl.hostname = browserUrl.hostname;
-  return wsUrl.toString();
-}
-
 function normalizeHostname(hostname: string): string {
   return hostname
     .trim()
@@ -117,37 +90,58 @@ function resolveConfiguredPrimaryTarget(): PrimaryEnvironmentTarget | null {
   };
 }
 
-function shouldPreferWindowOriginTarget(
-  configuredTarget: PrimaryEnvironmentTarget | null,
-): boolean {
-  if (!configuredTarget || configuredTarget.source !== "configured") {
-    return false;
+function resolveDevProxyPrimaryTarget(
+  target: PrimaryEnvironmentTarget | null,
+): PrimaryEnvironmentTarget | null {
+  if (!import.meta.env.DEV || !target) {
+    return null;
+  }
+
+  const isServedByViteDevServer =
+    typeof document !== "undefined" &&
+    document.querySelector?.('script[src="/@vite/client"]') !== null;
+  if (!isServedByViteDevServer) {
+    return null;
   }
 
   const currentUrl = new URL(window.location.href);
-  if (isLoopbackHostname(currentUrl.hostname)) {
-    return false;
+  if (currentUrl.protocol !== "http:" && currentUrl.protocol !== "https:") {
+    return null;
   }
 
-  const configuredHttpUrl = new URL(configuredTarget.target.httpBaseUrl);
-  const configuredWsUrl = new URL(configuredTarget.target.wsBaseUrl);
-  return (
-    isLoopbackHostname(configuredHttpUrl.hostname) && isLoopbackHostname(configuredWsUrl.hostname)
-  );
+  const targetUrl = new URL(target.target.httpBaseUrl);
+  if (currentUrl.origin === targetUrl.origin) {
+    return null;
+  }
+
+  const wsUrl = new URL(currentUrl.origin);
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+
+  return {
+    source: target.source,
+    target: {
+      httpBaseUrl: normalizeBaseUrl(currentUrl.origin),
+      wsBaseUrl: wsUrl.toString(),
+    },
+  };
 }
 
-function resolveWindowOriginPrimaryTarget(
-  configuredTarget: PrimaryEnvironmentTarget | null = null,
-): PrimaryEnvironmentTarget {
+function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
   const httpBaseUrl = normalizeBaseUrl(window.location.origin);
-  const wsBaseUrl = configuredTarget
-    ? deriveBrowserAccessibleWebSocketBaseUrl(httpBaseUrl, configuredTarget.target.wsBaseUrl)
-    : deriveWebSocketBaseUrl(httpBaseUrl);
+  const url = new URL(httpBaseUrl);
+  if (url.protocol === "http:") {
+    url.protocol = "ws:";
+  } else if (url.protocol === "https:") {
+    url.protocol = "wss:";
+  } else {
+    throw new Error(`Unsupported HTTP base URL protocol: ${url.protocol}`);
+  }
+
   return {
     source: "window-origin",
     target: {
       httpBaseUrl,
-      wsBaseUrl,
+      wsBaseUrl: url.toString(),
     },
   };
 }
@@ -193,15 +187,10 @@ export function resolvePrimaryEnvironmentHttpUrl(
 }
 
 export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget | null {
-  const desktopTarget = resolveDesktopPrimaryTarget();
-  if (desktopTarget) {
-    return desktopTarget;
-  }
+  const directTarget =
+    resolveDesktopPrimaryTarget() ??
+    resolveConfiguredPrimaryTarget() ??
+    resolveWindowOriginPrimaryTarget();
 
-  const configuredTarget = resolveConfiguredPrimaryTarget();
-  if (shouldPreferWindowOriginTarget(configuredTarget)) {
-    return resolveWindowOriginPrimaryTarget(configuredTarget);
-  }
-
-  return configuredTarget ?? resolveWindowOriginPrimaryTarget();
+  return resolveDevProxyPrimaryTarget(directTarget) ?? directTarget;
 }

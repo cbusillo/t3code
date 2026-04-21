@@ -26,6 +26,15 @@ function normalizeHostname(hostname: string): string {
   return hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
 }
 
+function swapProtocol(rawUrl: string, nextProtocol: "http:" | "https:" | "ws:" | "wss:") {
+  const url = new URL(rawUrl);
+  url.protocol = nextProtocol;
+  url.pathname = "";
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
 const buildSourcemap =
   sourcemapEnv === "0" || sourcemapEnv === "false"
     ? false
@@ -33,46 +42,91 @@ const buildSourcemap =
       ? "hidden"
       : true;
 
-function resolveDevProxyTarget(
+function resolveDevHttpProxyTarget(
+  httpUrl: string | undefined,
   wsUrl: string | undefined,
-): { target: string; agent?: http.Agent | https.Agent } | undefined {
+): string | undefined {
+  if (httpUrl) {
+    try {
+      return swapProtocol(httpUrl, httpUrl.startsWith("https:") ? "https:" : "http:");
+    } catch {
+      return undefined;
+    }
+  }
+
   if (!wsUrl) {
     return undefined;
   }
 
   try {
-    const url = new URL(wsUrl);
-    if (url.protocol === "ws:") {
-      url.protocol = "http:";
-    } else if (url.protocol === "wss:") {
-      url.protocol = "https:";
-    }
-    url.pathname = "";
-    url.search = "";
-    url.hash = "";
-
-    const target = url.toString();
-    if (!isLoopbackHostname(url.hostname)) {
-      return { target };
-    }
-
-    const normalizedHostname = normalizeHostname(url.hostname);
-    if (normalizedHostname !== "localhost") {
-      return { target };
-    }
-
-    const agent =
-      url.protocol === "https:"
-        ? new https.Agent({ autoSelectFamily: true })
-        : new http.Agent({ autoSelectFamily: true });
-
-    return { target, agent };
+    return swapProtocol(wsUrl, wsUrl.startsWith("wss:") ? "https:" : "http:");
   } catch {
     return undefined;
   }
 }
 
-const devProxyTarget = resolveDevProxyTarget(configuredWsUrl);
+function resolveDevWsProxyTarget(
+  httpUrl: string | undefined,
+  wsUrl: string | undefined,
+): string | undefined {
+  if (wsUrl) {
+    try {
+      return swapProtocol(wsUrl, wsUrl.startsWith("wss:") ? "wss:" : "ws:");
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (!httpUrl) {
+    return undefined;
+  }
+
+  try {
+    return swapProtocol(httpUrl, httpUrl.startsWith("https:") ? "wss:" : "ws:");
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveProxyAgent(target: string): http.Agent | https.Agent | undefined {
+  const url = new URL(target);
+  if (!isLoopbackHostname(url.hostname) || normalizeHostname(url.hostname) !== "localhost") {
+    return undefined;
+  }
+
+  return url.protocol === "https:"
+    ? new https.Agent({ autoSelectFamily: true })
+    : new http.Agent({ autoSelectFamily: true });
+}
+
+const devHttpProxyTarget = resolveDevHttpProxyTarget(configuredHttpUrl, configuredWsUrl);
+const devWsProxyTarget = resolveDevWsProxyTarget(configuredHttpUrl, configuredWsUrl);
+const devProxyAgent = devHttpProxyTarget ? resolveProxyAgent(devHttpProxyTarget) : undefined;
+const devProxy =
+  devHttpProxyTarget && devWsProxyTarget
+    ? {
+        "/.well-known": {
+          target: devHttpProxyTarget,
+          ...(devProxyAgent ? { agent: devProxyAgent } : {}),
+          changeOrigin: true,
+        },
+        "/api": {
+          target: devHttpProxyTarget,
+          ...(devProxyAgent ? { agent: devProxyAgent } : {}),
+          changeOrigin: true,
+        },
+        "/attachments": {
+          target: devHttpProxyTarget,
+          ...(devProxyAgent ? { agent: devProxyAgent } : {}),
+          changeOrigin: true,
+        },
+        "/ws": {
+          target: devWsProxyTarget,
+          changeOrigin: true,
+          ws: true,
+        },
+      }
+    : undefined;
 
 export default defineConfig({
   plugins: [
@@ -104,25 +158,9 @@ export default defineConfig({
     host,
     port,
     strictPort: true,
-    ...(devProxyTarget
+    ...(devProxy
       ? {
-          proxy: {
-            "/.well-known": {
-              target: devProxyTarget.target,
-              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
-              changeOrigin: true,
-            },
-            "/api": {
-              target: devProxyTarget.target,
-              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
-              changeOrigin: true,
-            },
-            "/attachments": {
-              target: devProxyTarget.target,
-              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
-              changeOrigin: true,
-            },
-          },
+          proxy: devProxy,
         }
       : {}),
     hmr: {
