@@ -479,7 +479,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
   );
 
   it.effect(
-    "preserves the legacy state directory when both stores have the same active-project count",
+    "prefers the most recent state directory when both stores have the same active-project count",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -498,6 +498,35 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           dbPath: join(legacyStateDir, "state.sqlite"),
           projectCount: 1,
           updatedAt: "2026-04-17T18:00:00.000Z",
+        });
+
+        const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+        assert.equal(derivedPaths.stateDir, primaryStateDir);
+      }),
+  );
+
+  it.effect(
+    "preserves the legacy state directory when both stores tie on recency and active-project count",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { join } = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-equal-state-" });
+        const legacyStateDir = join(baseDir, "dev");
+        const primaryStateDir = join(baseDir, "userdata");
+        const updatedAt = "2026-04-17T19:00:00.000Z";
+        yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+        yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+        yield* seedProjectStateDb({
+          dbPath: join(primaryStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt,
+        });
+        yield* seedProjectStateDb({
+          dbPath: join(legacyStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt,
         });
 
         const derivedPaths = yield* deriveServerPaths(baseDir, undefined);

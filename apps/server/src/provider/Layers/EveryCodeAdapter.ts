@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import {
   ApprovalRequestId,
   EventId,
+  type OrchestrationSessionOwner,
+  type OrchestrationSessionOwnership,
   ProviderItemId,
   ProviderRequestKind,
   RuntimeItemId,
@@ -39,6 +41,7 @@ import {
 import { probeEveryCodeTurnStartSupport } from "../everyCodeAppServer.ts";
 import { getProviderAdapterCapabilities } from "../providerCapabilities.ts";
 import { EveryCodeAdapter, type EveryCodeAdapterShape } from "../Services/EveryCodeAdapter.ts";
+import { decodeNativeSessionOwnership } from "../sessionOwnership.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 
 const PROVIDER = "everyCode" as const;
@@ -739,6 +742,18 @@ function makeResumeCursor(context: EveryCodeSessionContext): EveryCodeResumeCurs
   };
 }
 
+function toAppServerThreadOwner(owner: OrchestrationSessionOwner): "client" | "tui" {
+  return owner === "tui" ? "tui" : "client";
+}
+
+function readSessionOwnershipFromThreadResult(
+  value: unknown,
+): OrchestrationSessionOwnership | undefined {
+  const response = asObject(value);
+  const thread = asObject(response?.thread);
+  return decodeNativeSessionOwnership(thread?.ownership);
+}
+
 function normalizeEveryCodeTokenUsage(value: unknown): ThreadTokenUsageSnapshot | undefined {
   const info = asObject(value);
   const totalUsage = asObject(info?.total_token_usage ?? info?.total);
@@ -1134,6 +1149,11 @@ const makeEveryCodeAdapter = Effect.fn("makeEveryCodeAdapter")(function* (
     void runPromise(effect);
   };
 
+  const initializeAppServerClient = async (client: AppServerClient): Promise<void> => {
+    await client.request("initialize", buildAppServerInitializeParams());
+    client.notify("initialized");
+  };
+
   const sessionEventBase = (
     context: EveryCodeSessionContext,
     overrides?: {
@@ -1327,6 +1347,21 @@ const makeEveryCodeAdapter = Effect.fn("makeEveryCodeAdapter")(function* (
         type: "thread.metadata.updated",
         payload: {
           name,
+        },
+      });
+      return;
+    }
+
+    if (notification.method === "thread/ownership/updated") {
+      yield* offerRuntimeEvent({
+        ...sessionEventBase(context, {
+          raw: rawBase,
+        }),
+        type: "thread.metadata.updated",
+        payload: {
+          metadata: {
+            ownership: payload?.ownership ?? null,
+          },
         },
       });
       return;
@@ -3197,8 +3232,7 @@ const makeEveryCodeAdapter = Effect.fn("makeEveryCodeAdapter")(function* (
           attachListeners(context);
 
           await runPromise(emitSessionState(context, "starting"));
-          await client.request("initialize", buildAppServerInitializeParams());
-          client.notify("initialized");
+          await initializeAppServerClient(client);
           context.supportsTurnStart = await probeEveryCodeTurnStartSupport(client);
 
           const resumeCursor = readResumeCursor(input.resumeCursor);
@@ -3597,6 +3631,66 @@ const makeEveryCodeAdapter = Effect.fn("makeEveryCodeAdapter")(function* (
       });
     });
 
+  const setThreadOwnership: EveryCodeAdapterShape["setThreadOwnership"] = Effect.fn(
+    "setEveryCodeThreadOwnership",
+  )(function* (input) {
+    const everyCodeSettings = yield* serverSettingsService.getSettings.pipe(
+      Effect.map((settings) => settings.providers.everyCode),
+      Effect.mapError(
+        (error) =>
+          new ProviderAdapterProcessError({
+            provider: PROVIDER,
+            threadId: input.threadId,
+            detail: error.message,
+            cause: error,
+          }),
+      ),
+    );
+
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const activeContext = sessions.get(input.threadId);
+        const client =
+          activeContext?.client ??
+          new AppServerClient({
+            label: "Every Code",
+            binaryPath: everyCodeSettings.binaryPath,
+            cwd: input.cwd ?? process.cwd(),
+            env: process.env,
+          });
+        const usedEphemeralClient = activeContext === undefined;
+
+        try {
+          if (usedEphemeralClient) {
+            await initializeAppServerClient(client);
+          }
+
+          const response = await client.request("thread/ownership/set", {
+            threadId: input.conversationId,
+            owner: toAppServerThreadOwner(input.owner),
+          });
+          const ownership = readSessionOwnershipFromThreadResult(response);
+          if (!ownership) {
+            throw new Error("Every Code ownership update did not return thread ownership.");
+          }
+          return ownership;
+        } finally {
+          if (usedEphemeralClient) {
+            client.close("Every Code ownership update completed.");
+          }
+        }
+      },
+      catch: (cause) =>
+        asProviderAdapterError(cause) ??
+        new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "thread/ownership/set",
+          detail: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+  });
+
   const listSessions: EveryCodeAdapterShape["listSessions"] = () =>
     Effect.sync(() => Array.from(sessions.values(), ({ session }) => ({ ...session })));
 
@@ -3634,6 +3728,7 @@ const makeEveryCodeAdapter = Effect.fn("makeEveryCodeAdapter")(function* (
     respondToRequest,
     respondToUserInput,
     stopSession,
+    setThreadOwnership,
     listSessions,
     hasSession,
     readThread,

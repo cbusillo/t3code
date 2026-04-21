@@ -16,8 +16,13 @@ import {
 } from "@t3tools/contracts";
 import { Cache, Cause, Duration, Effect, Layer, Option, Stream } from "effect";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import { sanitizeVisibleAssistantText } from "@t3tools/shared/assistantText";
 
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import {
+  decodeNativeSessionOwnership,
+  resolveSessionOwnership,
+} from "../../provider/sessionOwnership.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
 import { resolveThreadWorkspaceCwd } from "../../checkpointing/Utils.ts";
@@ -74,6 +79,27 @@ function sameId(left: string | null | undefined, right: string | null | undefine
 
 function truncateDetail(value: string, limit = 180): string {
   return value.length > limit ? `${value.slice(0, limit - 3)}...` : value;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readOwnershipFromRuntimeEvent(event: ProviderRuntimeEvent) {
+  if (event.type === "thread.started") {
+    return decodeNativeSessionOwnership(asRecord(asRecord(event.raw?.payload)?.thread)?.ownership);
+  }
+
+  if (event.type === "thread.metadata.updated") {
+    return (
+      decodeNativeSessionOwnership(asRecord(event.payload.metadata)?.ownership) ??
+      decodeNativeSessionOwnership(asRecord(event.raw?.payload)?.ownership)
+    );
+  }
+
+  return undefined;
 }
 
 function normalizeProposedPlanMarkdown(planMarkdown: string | undefined): string | undefined {
@@ -839,12 +865,13 @@ const make = Effect.fn("make")(function* () {
     fallbackText?: string;
   }) {
     const bufferedText = yield* takeBufferedAssistantText(input.messageId);
-    const text =
+    const text = sanitizeVisibleAssistantText(
       bufferedText.length > 0
         ? bufferedText
         : (input.fallbackText?.trim().length ?? 0) > 0
           ? input.fallbackText!
-          : "";
+          : "",
+    );
 
     if (text.length > 0) {
       yield* orchestrationEngine.dispatch({
@@ -1101,6 +1128,7 @@ const make = Effect.fn("make")(function* () {
       event.type === "turn.started" && shouldApplyThreadLifecycle
         ? yield* getSourceProposedPlanReferenceForAcceptedTurnStart(thread.id, eventTurnId)
         : null;
+    const ownershipFromEvent = readOwnershipFromRuntimeEvent(event);
 
     if (
       event.type === "session.started" ||
@@ -1170,7 +1198,7 @@ const make = Effect.fn("make")(function* () {
             status,
             providerName: event.provider,
             runtimeMode: thread.session?.runtimeMode ?? "full-access",
-            ownership: thread.session?.ownership ?? { owner: "web", tuiResumeCommand: null },
+            ownership: resolveSessionOwnership(ownershipFromEvent ?? thread.session?.ownership),
             activeTurnId: nextActiveTurnId,
             lastError,
             updatedAt: now,
@@ -1341,7 +1369,7 @@ const make = Effect.fn("make")(function* () {
             status: "error",
             providerName: event.provider,
             runtimeMode: thread.session?.runtimeMode ?? "full-access",
-            ownership: thread.session?.ownership ?? { owner: "web", tuiResumeCommand: null },
+            ownership: resolveSessionOwnership(thread.session?.ownership),
             activeTurnId: eventTurnId ?? null,
             lastError: runtimeErrorMessage,
             updatedAt: now,
@@ -1357,6 +1385,20 @@ const make = Effect.fn("make")(function* () {
         commandId: providerCommandId(event, "thread-meta-update"),
         threadId: thread.id,
         title: event.payload.name,
+      });
+    }
+
+    if (event.type === "thread.metadata.updated" && ownershipFromEvent && thread.session) {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.session.set",
+        commandId: providerCommandId(event, "thread-ownership-session-set"),
+        threadId: thread.id,
+        session: {
+          ...thread.session,
+          ownership: ownershipFromEvent,
+          updatedAt: now,
+        },
+        createdAt: now,
       });
     }
 

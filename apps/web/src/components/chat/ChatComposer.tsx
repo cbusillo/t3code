@@ -165,6 +165,7 @@ const terminalContextIdListsEqual = (
 
 const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
   canUsePlanMode: boolean;
+  disabled?: boolean;
   interactionMode: ProviderInteractionMode;
   runtimeMode: RuntimeMode;
   showPlanToggle: boolean;
@@ -189,6 +190,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
             size="sm"
             type="button"
             onClick={props.onToggleInteractionMode}
+            disabled={props.disabled}
             title={
               props.interactionMode === "plan"
                 ? "Plan mode — click to return to normal build mode"
@@ -207,13 +209,20 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
 
       <Select
         value={props.runtimeMode}
-        onValueChange={(value) => props.onRuntimeModeChange(value!)}
+        disabled={props.disabled}
+        onValueChange={(value) => {
+          if (props.disabled) {
+            return;
+          }
+          props.onRuntimeModeChange(value!);
+        }}
       >
         <SelectTrigger
           variant="ghost"
           size="sm"
           className="font-medium"
           aria-label="Runtime mode"
+          disabled={props.disabled}
           title={runtimeModeOption.description}
         >
           <RuntimeModeIcon className="size-4" />
@@ -254,6 +263,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
             size="sm"
             type="button"
             onClick={props.onTogglePlanSidebar}
+            disabled={props.disabled}
             title={
               props.planSidebarOpen
                 ? `Hide ${props.planSidebarLabel.toLowerCase()} sidebar`
@@ -1542,6 +1552,7 @@ export const ChatComposer = memo(
     // ------------------------------------------------------------------
     const addComposerImages = (files: File[]) => {
       if (!activeThreadId || files.length === 0) return;
+      if (isReadOnly) return;
       if (pendingUserInputs.length > 0) {
         toastManager.add({
           type: "error",
@@ -1586,6 +1597,7 @@ export const ChatComposer = memo(
     };
 
     const removeComposerImage = (imageId: string) => {
+      if (isReadOnly) return;
       removeComposerImageFromDraft(imageId);
     };
 
@@ -1593,6 +1605,7 @@ export const ChatComposer = memo(
     // Callbacks: paste / drag
     // ------------------------------------------------------------------
     const onComposerPaste = (event: React.ClipboardEvent<HTMLElement>) => {
+      if (isReadOnly) return;
       const files = Array.from(event.clipboardData.files);
       if (files.length === 0) return;
       const imageFiles = files.filter((file) => file.type.startsWith("image/"));
@@ -1603,6 +1616,12 @@ export const ChatComposer = memo(
 
     const onComposerDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
+      if (isReadOnly) {
+        event.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDragOverComposer(false);
+        return;
+      }
       event.preventDefault();
       dragDepthRef.current += 1;
       setIsDragOverComposer(true);
@@ -1610,6 +1629,12 @@ export const ChatComposer = memo(
 
     const onComposerDragOver = (event: React.DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
+      if (isReadOnly) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "none";
+        setIsDragOverComposer(false);
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
       setIsDragOverComposer(true);
@@ -1617,6 +1642,12 @@ export const ChatComposer = memo(
 
     const onComposerDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
+      if (isReadOnly) {
+        event.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDragOverComposer(false);
+        return;
+      }
       event.preventDefault();
       const nextTarget = event.relatedTarget;
       if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
@@ -1628,6 +1659,12 @@ export const ChatComposer = memo(
 
     const onComposerDrop = (event: React.DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
+      if (isReadOnly) {
+        event.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDragOverComposer(false);
+        return;
+      }
       event.preventDefault();
       dragDepthRef.current = 0;
       setIsDragOverComposer(false);
@@ -1779,6 +1816,7 @@ export const ChatComposer = memo(
                 <ComposerPendingUserInputPanel
                   pendingUserInputs={pendingUserInputs}
                   respondingRequestIds={respondingRequestIds}
+                  readOnly={isReadOnly}
                   answers={activePendingDraftAnswers}
                   questionIndex={activePendingQuestionIndex}
                   onToggleOption={onSelectActivePendingUserInputOption}
@@ -1877,6 +1915,7 @@ export const ChatComposer = memo(
                           size="icon-xs"
                           className="absolute right-1 top-1 bg-background/80 hover:bg-background/90"
                           onClick={() => removeComposerImage(image.id)}
+                          disabled={isReadOnly}
                           aria-label={`Remove ${image.name}`}
                         >
                           <XIcon />
@@ -1929,6 +1968,7 @@ export const ChatComposer = memo(
                 <ComposerPendingApprovalActions
                   requestId={activePendingApproval.requestId}
                   isResponding={respondingRequestIds.includes(activePendingApproval.requestId)}
+                  readOnly={isReadOnly}
                   onRespondToApproval={onRespondToApproval}
                 />
               </div>
@@ -1949,6 +1989,7 @@ export const ChatComposer = memo(
                     lockedProvider={lockedProvider}
                     providers={providerStatuses}
                     modelOptionsByProvider={modelOptionsByProvider}
+                    disabled={isReadOnly}
                     {...(composerProviderState.modelPickerIconClassName
                       ? {
                           activeProviderIconClassName:
@@ -1962,6 +2003,7 @@ export const ChatComposer = memo(
                     <CompactComposerControlsMenu
                       activePlan={showPlanSidebarToggle}
                       canUsePlanMode={canUsePlanMode}
+                      disabled={isReadOnly}
                       interactionMode={interactionMode}
                       planSidebarLabel={planSidebarLabel}
                       planSidebarOpen={planSidebarOpen}
@@ -1979,11 +2021,16 @@ export const ChatComposer = memo(
                             orientation="vertical"
                             className="mx-0.5 hidden h-4 sm:block"
                           />
-                          {providerTraitsPicker}
+                          <div
+                            className={isReadOnly ? "pointer-events-none opacity-60" : undefined}
+                          >
+                            {providerTraitsPicker}
+                          </div>
                         </>
                       ) : null}
                       <ComposerFooterModeControls
                         canUsePlanMode={canUsePlanMode}
+                        disabled={isReadOnly}
                         interactionMode={interactionMode}
                         runtimeMode={runtimeMode}
                         showPlanToggle={showPlanSidebarToggle}

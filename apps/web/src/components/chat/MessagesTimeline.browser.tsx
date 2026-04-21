@@ -47,6 +47,7 @@ describe("MessagesTimeline", () => {
         revertTurnCountByUserMessageId={new Map()}
         onRevertUserMessage={() => undefined}
         isRevertingCheckpoint={false}
+        isReadOnly={false}
         providerSupportsRollback={false}
         onImageExpand={() => undefined}
         activeThreadEnvironmentId={ENVIRONMENT_ID}

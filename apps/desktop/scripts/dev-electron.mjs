@@ -3,6 +3,7 @@ import { watch } from "node:fs";
 import { join } from "node:path";
 
 import { desktopDir, resolveElectronPath } from "./electron-launcher.mjs";
+import { createDevElectronSupervisor } from "../src/devElectronSupervisor.ts";
 import { waitForResources } from "./wait-for-resources.mjs";
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
@@ -39,13 +40,6 @@ await waitForResources({
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
-let shuttingDown = false;
-let restartTimer = null;
-let currentApp = null;
-let restartQueue = Promise.resolve();
-const expectedExits = new WeakSet();
-const watchers = [];
-
 function killChildTreeByPid(pid, signal) {
   if (process.platform === "win32" || typeof pid !== "number") {
     return;
@@ -62,122 +56,6 @@ function cleanupStaleDevApps() {
   spawnSync("pkill", ["-f", "--", `--t3code-dev-root=${desktopDir}`], { stdio: "ignore" });
 }
 
-function startApp() {
-  if (shuttingDown || currentApp !== null) {
-    return;
-  }
-
-  const app = spawn(
-    resolveElectronPath(),
-    [`--t3code-dev-root=${desktopDir}`, "dist-electron/main.js"],
-    {
-      cwd: desktopDir,
-      env: childEnv,
-      stdio: "inherit",
-    },
-  );
-
-  currentApp = app;
-
-  app.once("error", () => {
-    if (currentApp === app) {
-      currentApp = null;
-    }
-
-    if (!shuttingDown) {
-      scheduleRestart();
-    }
-  });
-
-  app.once("exit", (code, signal) => {
-    if (currentApp === app) {
-      currentApp = null;
-    }
-
-    const exitedAbnormally = signal !== null || code !== 0;
-    if (!shuttingDown && !expectedExits.has(app) && exitedAbnormally) {
-      scheduleRestart();
-    }
-  });
-}
-
-async function stopApp() {
-  const app = currentApp;
-  if (!app) {
-    return;
-  }
-
-  currentApp = null;
-  expectedExits.add(app);
-
-  await new Promise((resolve) => {
-    let settled = false;
-
-    const finish = () => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      resolve();
-    };
-
-    app.once("exit", finish);
-    app.kill("SIGTERM");
-    killChildTreeByPid(app.pid, "TERM");
-
-    setTimeout(() => {
-      if (settled) {
-        return;
-      }
-
-      app.kill("SIGKILL");
-      killChildTreeByPid(app.pid, "KILL");
-      finish();
-    }, forcedShutdownTimeoutMs).unref();
-  });
-}
-
-function scheduleRestart() {
-  if (shuttingDown) {
-    return;
-  }
-
-  if (restartTimer) {
-    clearTimeout(restartTimer);
-  }
-
-  restartTimer = setTimeout(() => {
-    restartTimer = null;
-    restartQueue = restartQueue
-      .catch(() => undefined)
-      .then(async () => {
-        await stopApp();
-        if (!shuttingDown) {
-          startApp();
-        }
-      });
-  }, restartDebounceMs);
-}
-
-function startWatchers() {
-  for (const { directory, files } of watchedDirectories) {
-    const watcher = watch(
-      join(desktopDir, directory),
-      { persistent: true },
-      (_eventType, filename) => {
-        if (typeof filename !== "string" || !files.has(filename)) {
-          return;
-        }
-
-        scheduleRestart();
-      },
-    );
-
-    watchers.push(watcher);
-  }
-}
-
 function killChildTree(signal) {
   if (process.platform === "win32") {
     return;
@@ -187,39 +65,58 @@ function killChildTree(signal) {
   spawnSync("pkill", [`-${signal}`, "-P", String(process.pid)], { stdio: "ignore" });
 }
 
-async function shutdown(exitCode) {
-  if (shuttingDown) return;
-  shuttingDown = true;
+const supervisor = createDevElectronSupervisor({
+  watchedDirectories,
+  forcedShutdownTimeoutMs,
+  restartDebounceMs,
+  childTreeGracePeriodMs,
+  deps: {
+    cleanupStaleDevApps,
+    createWatcher(target, onFileChange) {
+      return watch(
+        join(desktopDir, target.directory),
+        { persistent: true },
+        (_eventType, filename) => {
+          if (typeof filename !== "string") {
+            return;
+          }
 
-  if (restartTimer) {
-    clearTimeout(restartTimer);
-    restartTimer = null;
-  }
+          onFileChange(filename);
+        },
+      );
+    },
+    exitProcess(code) {
+      process.exit(code);
+    },
+    killChildTree,
+    killChildTreeByPid,
+    sleep(ms) {
+      return new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    },
+    spawnApp() {
+      return spawn(
+        resolveElectronPath(),
+        [`--t3code-dev-root=${desktopDir}`, "dist-electron/main.js"],
+        {
+          cwd: desktopDir,
+          env: childEnv,
+          stdio: "inherit",
+        },
+      );
+    },
+  },
+});
 
-  for (const watcher of watchers) {
-    watcher.close();
-  }
-
-  await stopApp();
-  killChildTree("TERM");
-  await new Promise((resolve) => {
-    setTimeout(resolve, childTreeGracePeriodMs);
-  });
-  killChildTree("KILL");
-
-  process.exit(exitCode);
-}
-
-startWatchers();
-cleanupStaleDevApps();
-startApp();
+supervisor.start();
 
 process.once("SIGINT", () => {
-  void shutdown(130);
+  supervisor.handleSignal(130);
 });
 process.once("SIGTERM", () => {
-  void shutdown(143);
+  supervisor.handleSignal(143);
 });
 process.once("SIGHUP", () => {
-  void shutdown(129);
+  supervisor.handleSignal(129);
 });

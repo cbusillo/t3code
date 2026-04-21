@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { homedir } from "node:os";
+import { isIP } from "node:net";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -14,6 +15,53 @@ const BASE_WEB_PORT = 5733;
 const MAX_HASH_OFFSET = 3000;
 const DESKTOP_DEV_LOOPBACK_HOST = "127.0.0.1";
 const DEV_PORT_PROBE_HOSTS = ["127.0.0.1", "0.0.0.0", "::1", "::"] as const;
+
+function normalizeResolvedHost(value: string): string {
+  const normalized = value.replace(/^\[(.*)\]$/, "$1");
+  if (!normalized || normalized === "0.0.0.0" || normalized === "::") {
+    return "localhost";
+  }
+  return normalized;
+}
+
+function resolveBrowserFacingDevHost(host: string | undefined): string {
+  const trimmed = host?.trim();
+  if (!trimmed || trimmed === "0.0.0.0" || trimmed === "::") {
+    return "localhost";
+  }
+
+  const bracketedIpv6WithOptionalPort = trimmed.match(/^\[(.*)\](?::\d+)?$/);
+  if (bracketedIpv6WithOptionalPort && isIP(bracketedIpv6WithOptionalPort[1] ?? "") === 6) {
+    return normalizeResolvedHost(bracketedIpv6WithOptionalPort[1]!);
+  }
+
+  if (isIP(trimmed) === 4 || isIP(trimmed) === 6) {
+    return normalizeResolvedHost(trimmed);
+  }
+
+  if (trimmed.includes(":")) {
+    try {
+      return normalizeResolvedHost(new URL(`http://${trimmed}`).hostname);
+    } catch {
+      return "localhost";
+    }
+  }
+
+  return normalizeResolvedHost(trimmed);
+}
+
+function formatHostForOrigin(host: string): string {
+  const normalizedHost = host.replace(/^\[(.*)\]$/, "$1");
+  return isIP(normalizedHost) === 6 ? `[${normalizedHost}]` : normalizedHost;
+}
+
+function toBrowserFacingHttpOrigin(host: string, port: number): string {
+  return `http://${formatHostForOrigin(host)}:${port}`;
+}
+
+function toBrowserFacingWsOrigin(host: string, port: number): string {
+  return `ws://${formatHostForOrigin(host)}:${port}`;
+}
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
   path.join(homedir(), ".t3"),
@@ -147,20 +195,23 @@ export function createDevRunnerEnv({
     const webPort = BASE_WEB_PORT + webOffset;
     const resolvedBaseDir = yield* resolveBaseDir(t3Home);
     const isDesktopMode = mode === "dev:desktop";
+    const inheritedHost = baseEnv.HOST?.trim() || undefined;
+    const browserFacingDevHost = isDesktopMode
+      ? DESKTOP_DEV_LOOPBACK_HOST
+      : resolveBrowserFacingDevHost(host ?? inheritedHost);
 
     const output: NodeJS.ProcessEnv = {
       ...baseEnv,
       PORT: String(webPort),
       VITE_DEV_SERVER_URL:
-        devUrl?.toString() ??
-        `http://${isDesktopMode ? DESKTOP_DEV_LOOPBACK_HOST : "localhost"}:${webPort}`,
+        devUrl?.toString() ?? toBrowserFacingHttpOrigin(browserFacingDevHost, webPort),
       T3CODE_HOME: resolvedBaseDir,
     };
 
     if (!isDesktopMode) {
       output.T3CODE_PORT = String(serverPort);
-      output.VITE_HTTP_URL = `http://localhost:${serverPort}`;
-      output.VITE_WS_URL = `ws://localhost:${serverPort}`;
+      output.VITE_HTTP_URL = toBrowserFacingHttpOrigin(browserFacingDevHost, serverPort);
+      output.VITE_WS_URL = toBrowserFacingWsOrigin(browserFacingDevHost, serverPort);
     } else {
       output.T3CODE_PORT = String(serverPort);
       output.VITE_HTTP_URL = `http://${DESKTOP_DEV_LOOPBACK_HOST}:${serverPort}`;

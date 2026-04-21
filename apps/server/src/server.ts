@@ -8,6 +8,8 @@ import {
   projectFaviconRouteLayer,
   serverEnvironmentRouteLayer,
   staticAndDevRouteLayer,
+  tuiSessionCatalogRouteLayer,
+  tuiSessionTakeoverRouteLayer,
   browserApiCorsLayer,
 } from "./http";
 import { fixPath } from "./os-jank";
@@ -163,9 +165,11 @@ const ProviderLayerLive = Layer.unwrap(
       Layer.provide(everyCodeAdapterLayer),
       Layer.provideMerge(providerSessionDirectoryLayer),
     );
-    return makeProviderServiceLive(
+    const providerServiceLayer = makeProviderServiceLive(
       canonicalEventLogger ? { canonicalEventLogger } : undefined,
     ).pipe(Layer.provide(adapterRegistryLayer), Layer.provide(providerSessionDirectoryLayer));
+
+    return Layer.mergeAll(providerServiceLayer, everyCodeAdapterLayer);
   }),
 );
 
@@ -245,6 +249,8 @@ export const makeRoutesLayer = Layer.mergeAll(
   otlpTracesProxyRouteLayer,
   projectFaviconRouteLayer,
   serverEnvironmentRouteLayer,
+  tuiSessionCatalogRouteLayer,
+  tuiSessionTakeoverRouteLayer,
   staticAndDevRouteLayer,
   websocketRpcRouteLayer,
 ).pipe(Layer.provide(browserApiCorsLayer));

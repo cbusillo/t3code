@@ -21,6 +21,7 @@ import type {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import { sanitizeVisibleAssistantText } from "@t3tools/shared/assistantText";
 import { resolveModelSlugForProvider } from "@t3tools/shared/model";
 import { create } from "zustand";
 import {
@@ -44,6 +45,7 @@ import {
   isLatestTurnSettled,
 } from "./session-logic";
 import { getThreadFromEnvironmentState } from "./threadDerivation";
+import { resolveThreadOwnership, threadOwnershipEquals } from "./lib/threadOwnership";
 
 export interface EnvironmentState {
   projectIds: ProjectId[];
@@ -150,7 +152,7 @@ function mapProjectScripts(scripts: ReadonlyArray<Project["scripts"][number]>): 
 }
 
 function mapSession(session: OrchestrationSession): ThreadSession {
-  const ownership = session.ownership ?? { owner: "web", tuiResumeCommand: null };
+  const ownership = resolveThreadOwnership(session);
   return {
     provider: toLegacyProvider(session.providerName),
     status: toLegacySessionStatus(session.status),
@@ -182,7 +184,7 @@ function mapMessage(environmentId: EnvironmentId, message: OrchestrationMessage)
   return {
     id: message.id,
     role: message.role,
-    text: message.text,
+    text: message.role === "assistant" ? sanitizeVisibleAssistantText(message.text) : message.text,
     turnId: message.turnId,
     createdAt: message.createdAt,
     streaming: message.streaming,
@@ -378,14 +380,11 @@ function threadSessionsEqual(
 ): boolean {
   if (left === right) return true;
   if (left == null || right == null) return false;
-  const leftOwnership = left.ownership ?? { owner: "web", tuiResumeCommand: null };
-  const rightOwnership = right.ownership ?? { owner: "web", tuiResumeCommand: null };
   return (
     left.provider === right.provider &&
     left.status === right.status &&
     left.orchestrationStatus === right.orchestrationStatus &&
-    leftOwnership.owner === rightOwnership.owner &&
-    leftOwnership.tuiResumeCommand === rightOwnership.tuiResumeCommand &&
+    threadOwnershipEquals(left, right) &&
     left.activeTurnId === right.activeTurnId &&
     left.createdAt === right.createdAt &&
     left.updatedAt === right.updatedAt &&
@@ -1741,26 +1740,32 @@ function applyEnvironmentOrchestrationEvent(
           ? thread.messages.map((entry) =>
               entry.id !== message.id
                 ? entry
-                : {
-                    ...entry,
-                    text: message.streaming
+                : (() => {
+                    const nextText = message.streaming
                       ? `${entry.text}${message.text}`
                       : message.text.length > 0
                         ? message.text
-                        : entry.text,
-                    streaming: message.streaming,
-                    ...(message.turnId !== undefined ? { turnId: message.turnId } : {}),
-                    ...(message.streaming
-                      ? entry.completedAt !== undefined
-                        ? { completedAt: entry.completedAt }
-                        : {}
-                      : message.completedAt !== undefined
-                        ? { completedAt: message.completedAt }
+                        : entry.text;
+                    return {
+                      ...entry,
+                      text:
+                        entry.role === "assistant"
+                          ? sanitizeVisibleAssistantText(nextText)
+                          : nextText,
+                      streaming: message.streaming,
+                      ...(message.turnId !== undefined ? { turnId: message.turnId } : {}),
+                      ...(message.streaming
+                        ? entry.completedAt !== undefined
+                          ? { completedAt: entry.completedAt }
+                          : {}
+                        : message.completedAt !== undefined
+                          ? { completedAt: message.completedAt }
+                          : {}),
+                      ...(message.attachments !== undefined
+                        ? { attachments: message.attachments }
                         : {}),
-                    ...(message.attachments !== undefined
-                      ? { attachments: message.attachments }
-                      : {}),
-                  },
+                    };
+                  })(),
             )
           : [...thread.messages, message];
         const cappedMessages = messages.slice(-MAX_THREAD_MESSAGES);

@@ -59,6 +59,8 @@ interface GitActionsControlProps {
   gitCwd: string | null;
   activeThreadRef: ScopedThreadRef | null;
   draftId?: DraftId;
+  disabled?: boolean;
+  disabledReason?: string | null;
 }
 
 interface PendingDefaultBranchAction {
@@ -214,6 +216,8 @@ export default function GitActionsControl({
   gitCwd,
   activeThreadRef,
   draftId,
+  disabled = false,
+  disabledReason = null,
 }: GitActionsControlProps) {
   const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
   const threadToastData = useMemo(
@@ -234,6 +238,9 @@ export default function GitActionsControl({
   );
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const setThreadBranch = useStore((store) => store.setThreadBranch);
+  const readOnlyReason = disabled
+    ? (disabledReason ?? "Take over in web before making changes here.")
+    : null;
   const queryClient = useQueryClient();
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
@@ -261,6 +268,9 @@ export default function GitActionsControl({
   const persistThreadBranchSync = useCallback(
     (branch: string | null) => {
       if (!activeThreadRef) {
+        return;
+      }
+      if (disabled) {
         return;
       }
 
@@ -300,6 +310,7 @@ export default function GitActionsControl({
       activeDraftThread,
       activeServerThread,
       activeThreadRef,
+      disabled,
       draftId,
       setDraftThreadContext,
       setThreadBranch,
@@ -395,9 +406,16 @@ export default function GitActionsControl({
       resolveQuickAction(gitStatusForActions, isGitActionRunning, isDefaultBranch, hasOriginRemote),
     [gitStatusForActions, hasOriginRemote, isDefaultBranch, isGitActionRunning],
   );
+  const quickActionReadOnlyBlocked = readOnlyReason !== null && quickAction.kind !== "open_pr";
+  const hasReadOnlyInspectMenuItem = useMemo(
+    () => gitActionMenuItems.some((item) => item.kind === "open_pr"),
+    [gitActionMenuItems],
+  );
   const quickActionDisabledReason = quickAction.disabled
     ? (quickAction.hint ?? "This action is currently unavailable.")
-    : null;
+    : quickActionReadOnlyBlocked
+      ? readOnlyReason
+      : null;
   const pendingDefaultBranchActionCopy = pendingDefaultBranchAction
     ? resolveDefaultBranchActionDialogCopy({
         action: pendingDefaultBranchAction.action,
@@ -494,6 +512,14 @@ export default function GitActionsControl({
       progressToastId,
       filePaths,
     }: RunGitActionWithToastInput) => {
+      if (readOnlyReason) {
+        toastManager.add({
+          type: "warning",
+          title: readOnlyReason,
+          data: threadToastData,
+        });
+        return;
+      }
       const actionStatus = statusOverride ?? gitStatusForActions;
       const actionBranch = actionStatus?.branch ?? null;
       const actionIsDefaultBranch = featureBranch ? false : isDefaultBranch;
@@ -702,7 +728,7 @@ export default function GitActionsControl({
   );
 
   const continuePendingDefaultBranchAction = () => {
-    if (!pendingDefaultBranchAction) return;
+    if (!pendingDefaultBranchAction || readOnlyReason) return;
     const { action, commitMessage, onConfirmed, filePaths } = pendingDefaultBranchAction;
     setPendingDefaultBranchAction(null);
     void runGitActionWithToast({
@@ -715,7 +741,7 @@ export default function GitActionsControl({
   };
 
   const checkoutFeatureBranchAndContinuePendingAction = () => {
-    if (!pendingDefaultBranchAction) return;
+    if (!pendingDefaultBranchAction || readOnlyReason) return;
     const { action, commitMessage, onConfirmed, filePaths } = pendingDefaultBranchAction;
     setPendingDefaultBranchAction(null);
     void runGitActionWithToast({
@@ -729,7 +755,7 @@ export default function GitActionsControl({
   };
 
   const runDialogActionOnNewBranch = () => {
-    if (!isCommitDialogOpen) return;
+    if (!isCommitDialogOpen || readOnlyReason) return;
     const commitMessage = dialogCommitMessage.trim();
 
     setIsCommitDialogOpen(false);
@@ -747,6 +773,9 @@ export default function GitActionsControl({
   };
 
   const runQuickAction = () => {
+    if (quickActionReadOnlyBlocked) {
+      return;
+    }
     if (quickAction.kind === "open_pr") {
       void openExistingPr();
       return;
@@ -787,7 +816,7 @@ export default function GitActionsControl({
   };
 
   const openDialogForMenuItem = (item: GitActionMenuItem) => {
-    if (item.disabled) return;
+    if (item.disabled || (readOnlyReason && item.kind !== "open_pr")) return;
     if (item.kind === "open_pr") {
       void openExistingPr();
       return;
@@ -806,7 +835,7 @@ export default function GitActionsControl({
   };
 
   const runDialogAction = () => {
-    if (!isCommitDialogOpen) return;
+    if (!isCommitDialogOpen || readOnlyReason) return;
     const commitMessage = dialogCommitMessage.trim();
     setIsCommitDialogOpen(false);
     setDialogCommitMessage("");
@@ -851,8 +880,9 @@ export default function GitActionsControl({
         <Button
           variant="outline"
           size="xs"
-          disabled={initMutation.isPending}
+          disabled={initMutation.isPending || readOnlyReason !== null}
           onClick={() => initMutation.mutate()}
+          title={readOnlyReason ?? undefined}
         >
           {initMutation.isPending ? "Initializing..." : "Initialize Git"}
         </Button>
@@ -884,7 +914,7 @@ export default function GitActionsControl({
             <Button
               variant="outline"
               size="xs"
-              disabled={isGitActionRunning || quickAction.disabled}
+              disabled={isGitActionRunning || quickAction.disabled || quickActionReadOnlyBlocked}
               onClick={runQuickAction}
             >
               <GitQuickActionIcon quickAction={quickAction} />
@@ -906,7 +936,9 @@ export default function GitActionsControl({
           >
             <MenuTrigger
               render={<Button aria-label="Git action options" size="icon-xs" variant="outline" />}
-              disabled={isGitActionRunning}
+              disabled={
+                isGitActionRunning || (readOnlyReason !== null && !hasReadOnlyInspectMenuItem)
+              }
             >
               <ChevronDownIcon aria-hidden="true" className="size-4" />
             </MenuTrigger>
@@ -941,7 +973,7 @@ export default function GitActionsControl({
                 return (
                   <MenuItem
                     key={`${item.id}-${item.label}`}
-                    disabled={item.disabled}
+                    disabled={item.disabled || (readOnlyReason !== null && item.kind !== "open_pr")}
                     onClick={() => {
                       openDialogForMenuItem(item);
                     }}
@@ -1128,12 +1160,16 @@ export default function GitActionsControl({
             <Button
               variant="outline"
               size="sm"
-              disabled={noneSelected}
+              disabled={noneSelected || readOnlyReason !== null}
               onClick={runDialogActionOnNewBranch}
             >
               Commit on new branch
             </Button>
-            <Button size="sm" disabled={noneSelected} onClick={runDialogAction}>
+            <Button
+              size="sm"
+              disabled={noneSelected || readOnlyReason !== null}
+              onClick={runDialogAction}
+            >
               Commit
             </Button>
           </DialogFooter>
@@ -1159,10 +1195,19 @@ export default function GitActionsControl({
             <Button variant="outline" size="sm" onClick={() => setPendingDefaultBranchAction(null)}>
               Abort
             </Button>
-            <Button variant="outline" size="sm" onClick={continuePendingDefaultBranchAction}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={readOnlyReason !== null}
+              onClick={continuePendingDefaultBranchAction}
+            >
               {pendingDefaultBranchActionCopy?.continueLabel ?? "Continue"}
             </Button>
-            <Button size="sm" onClick={checkoutFeatureBranchAndContinuePendingAction}>
+            <Button
+              size="sm"
+              disabled={readOnlyReason !== null}
+              onClick={checkoutFeatureBranchAndContinuePendingAction}
+            >
               Checkout feature branch & continue
             </Button>
           </DialogFooter>

@@ -258,6 +258,35 @@ export const ServerLifecycleStreamReadyEvent = Schema.Struct({
 });
 export type ServerLifecycleStreamReadyEvent = typeof ServerLifecycleStreamReadyEvent.Type;
 
+export const ServerTuiSessionCatalogEntry = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  rolloutPath: Schema.optional(TrimmedNonEmptyString),
+  cwd: TrimmedNonEmptyString,
+  displayCwd: TrimmedNonEmptyString,
+  gitProjectRoot: Schema.optional(TrimmedNonEmptyString),
+  gitBranch: Schema.optional(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+  lastEventAt: IsoDateTime,
+  messageCount: NonNegativeInt,
+  lastUserSnippet: Schema.optional(TrimmedNonEmptyString),
+  resumeCommand: TrimmedNonEmptyString,
+});
+export type ServerTuiSessionCatalogEntry = typeof ServerTuiSessionCatalogEntry.Type;
+
+export const ServerTuiSessionCatalog = Schema.Array(ServerTuiSessionCatalogEntry);
+export type ServerTuiSessionCatalog = typeof ServerTuiSessionCatalog.Type;
+
+export const ServerTuiSessionTakeoverInput = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+});
+export type ServerTuiSessionTakeoverInput = typeof ServerTuiSessionTakeoverInput.Type;
+
+export const ServerTuiSessionTakeoverResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+});
+export type ServerTuiSessionTakeoverResult = typeof ServerTuiSessionTakeoverResult.Type;
+
 export const ServerLifecycleStreamEvent = Schema.Union([
   ServerLifecycleStreamWelcomeEvent,
   ServerLifecycleStreamReadyEvent,

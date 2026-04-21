@@ -15,6 +15,7 @@ import {
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
   activePlan: boolean;
   canUsePlanMode: boolean;
+  disabled?: boolean;
   interactionMode: ProviderInteractionMode;
   planSidebarLabel: string;
   planSidebarOpen: boolean;
@@ -33,6 +34,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             variant="ghost"
             className="shrink-0 px-2 text-muted-foreground/70 hover:text-foreground/80"
             aria-label="More composer controls"
+            disabled={props.disabled}
           />
         }
       >
@@ -51,6 +53,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             <MenuRadioGroup
               value={props.interactionMode}
               onValueChange={(value) => {
+                if (props.disabled) return;
                 if (!value || value === props.interactionMode) return;
                 props.onToggleInteractionMode();
               }}
@@ -65,6 +68,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         <MenuRadioGroup
           value={props.runtimeMode}
           onValueChange={(value) => {
+            if (props.disabled) return;
             if (!value || value === props.runtimeMode) return;
             props.onRuntimeModeChange(value as RuntimeMode);
           }}
@@ -76,7 +80,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         {props.activePlan ? (
           <>
             <MenuDivider />
-            <MenuItem onClick={props.onTogglePlanSidebar}>
+            <MenuItem disabled={props.disabled} onClick={props.onTogglePlanSidebar}>
               <ListTodoIcon className="size-4 shrink-0" />
               {props.planSidebarOpen
                 ? `Hide ${props.planSidebarLabel.toLowerCase()} sidebar`

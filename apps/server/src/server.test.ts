@@ -78,6 +78,11 @@ import {
   ProviderRegistry,
   type ProviderRegistryShape,
 } from "./provider/Services/ProviderRegistry.ts";
+import {
+  EveryCodeAdapter,
+  type EveryCodeAdapterShape,
+} from "./provider/Services/EveryCodeAdapter.ts";
+import { ProviderService, type ProviderServiceShape } from "./provider/Services/ProviderService.ts";
 import { ServerLifecycleEvents, type ServerLifecycleEventsShape } from "./serverLifecycleEvents.ts";
 import { ServerRuntimeStartup, type ServerRuntimeStartupShape } from "./serverRuntimeStartup.ts";
 import { ServerSettingsService, type ServerSettingsShape } from "./serverSettings.ts";
@@ -105,6 +110,8 @@ import { WorkspaceFileSystemLive } from "./workspace/Layers/WorkspaceFileSystem.
 import { WorkspacePathsLive } from "./workspace/Layers/WorkspacePaths.ts";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { ServerAuthLive } from "./auth/Layers/ServerAuth.ts";
+import { AuthError, ServerAuth, type ServerAuthShape } from "./auth/Services/ServerAuth.ts";
+import { resolveLegacySessionCookieNames, resolveSessionCookieName } from "./auth/utils.ts";
 
 const defaultProjectId = ProjectId.make("project-default");
 const defaultThreadId = ThreadId.make("thread-default");
@@ -187,6 +194,12 @@ const browserOtlpTracingLayer = Layer.mergeAll(
 const authTestLayer = ServerAuthLive.pipe(
   Layer.provide(SqlitePersistenceMemory),
   Layer.provide(ServerSecretStoreLive),
+  Layer.provide(
+    Layer.mock(ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(testEnvironmentDescriptor.environmentId),
+      getDescriptor: Effect.succeed(testEnvironmentDescriptor),
+    }),
+  ),
 );
 
 const makeBrowserOtlpPayload = (spanName: string) =>
@@ -302,6 +315,8 @@ const buildAppUnderTest = (options?: {
     gitStatusBroadcaster?: Partial<GitStatusBroadcasterShape>;
     projectSetupScriptRunner?: Partial<ProjectSetupScriptRunnerShape>;
     terminalManager?: Partial<TerminalManagerShape>;
+    providerService?: Partial<ProviderServiceShape>;
+    everyCodeAdapter?: Partial<EveryCodeAdapterShape>;
     orchestrationEngine?: Partial<OrchestrationEngineShape>;
     projectionSnapshotQuery?: Partial<ProjectionSnapshotQueryShape>;
     checkpointDiffQuery?: Partial<CheckpointDiffQueryShape>;
@@ -310,6 +325,7 @@ const buildAppUnderTest = (options?: {
     serverRuntimeStartup?: Partial<ServerRuntimeStartupShape>;
     serverEnvironment?: Partial<ServerEnvironmentShape>;
     repositoryIdentityResolver?: Partial<RepositoryIdentityResolverShape>;
+    serverAuth?: Partial<ServerAuthShape>;
   };
 }) =>
   Effect.gen(function* () {
@@ -410,6 +426,44 @@ const buildAppUnderTest = (options?: {
         }),
       ),
       Layer.provide(
+        Layer.mock(ProviderService)({
+          startSession: () => Effect.die("ProviderService.startSession not mocked"),
+          sendTurn: () => Effect.die("ProviderService.sendTurn not mocked"),
+          interruptTurn: () => Effect.die("ProviderService.interruptTurn not mocked"),
+          respondToRequest: () => Effect.die("ProviderService.respondToRequest not mocked"),
+          respondToUserInput: () => Effect.die("ProviderService.respondToUserInput not mocked"),
+          stopSession: () => Effect.void,
+          listSessions: () => Effect.succeed([]),
+          getCapabilities: () => Effect.die("ProviderService.getCapabilities not mocked"),
+          rollbackConversation: () => Effect.die("ProviderService.rollbackConversation not mocked"),
+          streamEvents: Stream.empty,
+          ...options?.layers?.providerService,
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(EveryCodeAdapter)({
+          provider: "everyCode",
+          capabilities: {
+            sessionModelSwitch: "restart-session",
+            conversationRollback: "supported",
+          },
+          startSession: () => Effect.die("EveryCodeAdapter.startSession not mocked"),
+          sendTurn: () => Effect.die("EveryCodeAdapter.sendTurn not mocked"),
+          interruptTurn: () => Effect.die("EveryCodeAdapter.interruptTurn not mocked"),
+          respondToRequest: () => Effect.die("EveryCodeAdapter.respondToRequest not mocked"),
+          respondToUserInput: () => Effect.die("EveryCodeAdapter.respondToUserInput not mocked"),
+          stopSession: () => Effect.void,
+          setThreadOwnership: () => Effect.succeed({ owner: "web", tuiResumeCommand: null }),
+          listSessions: () => Effect.succeed([]),
+          hasSession: () => Effect.succeed(false),
+          readThread: () => Effect.die("EveryCodeAdapter.readThread not mocked"),
+          rollbackThread: () => Effect.die("EveryCodeAdapter.rollbackThread not mocked"),
+          stopAll: () => Effect.void,
+          streamEvents: Stream.empty,
+          ...options?.layers?.everyCodeAdapter,
+        }),
+      ),
+      Layer.provide(
         Layer.mock(OrchestrationEngineService)({
           getReadModel: () => Effect.succeed(makeDefaultOrchestrationReadModel()),
           readEvents: () => Stream.empty,
@@ -459,7 +513,7 @@ const buildAppUnderTest = (options?: {
       ),
     );
 
-    const appLayer = servedRoutesLayer.pipe(
+    let appLayer = servedRoutesLayer.pipe(
       Layer.provide(
         Layer.mock(BrowserTraceCollector)({
           record: () => Effect.void,
@@ -500,6 +554,12 @@ const buildAppUnderTest = (options?: {
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(layerConfig),
     );
+
+    if (options?.layers?.serverAuth) {
+      appLayer = appLayer.pipe(
+        Layer.provideMerge(Layer.mock(ServerAuth)({ ...options.layers.serverAuth })),
+      );
+    }
 
     yield* Layer.build(appLayer);
     return config;
@@ -818,6 +878,260 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("clears invalid auth session cookies when reading session state", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const initialResponse = yield* Effect.promise(() => fetch(sessionUrl));
+      const initialBody = (yield* Effect.promise(() => initialResponse.json())) as {
+        readonly auth: {
+          readonly sessionCookieName: string;
+        };
+      };
+
+      const invalidCookieResponse = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: `${initialBody.auth.sessionCookieName}=invalid-session-token`,
+          },
+        }),
+      );
+      const invalidCookieBody = (yield* Effect.promise(() => invalidCookieResponse.json())) as {
+        readonly authenticated: boolean;
+      };
+
+      assert.equal(invalidCookieResponse.status, 200);
+      assert.equal(invalidCookieBody.authenticated, false);
+      assertInclude(
+        invalidCookieResponse.headers.get("set-cookie") ?? "",
+        `${initialBody.auth.sessionCookieName}=`,
+      );
+      assertInclude(invalidCookieResponse.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("clears empty auth session cookies when reading session state", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const initialResponse = yield* Effect.promise(() => fetch(sessionUrl));
+      const initialBody = (yield* Effect.promise(() => initialResponse.json())) as {
+        readonly auth: {
+          readonly sessionCookieName: string;
+        };
+      };
+
+      const emptyCookieResponse = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: `${initialBody.auth.sessionCookieName}=`,
+          },
+        }),
+      );
+      const emptyCookieBody = (yield* Effect.promise(() => emptyCookieResponse.json())) as {
+        readonly authenticated: boolean;
+      };
+
+      assert.equal(emptyCookieResponse.status, 200);
+      assert.equal(emptyCookieBody.authenticated, false);
+      assertInclude(
+        emptyCookieResponse.headers.get("set-cookie") ?? "",
+        `${initialBody.auth.sessionCookieName}=`,
+      );
+      assertInclude(emptyCookieResponse.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("does not clear auth session cookies when session-state auth fails internally", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest({
+        layers: {
+          serverAuth: {
+            getDescriptor: () =>
+              Effect.succeed({
+                policy: "desktop-managed-local",
+                bootstrapMethods: ["desktop-bootstrap"],
+                sessionMethods: ["browser-session-cookie", "bearer-session-token"],
+                sessionCookieName: "t3_session_test",
+              }),
+            authenticateHttpRequest: () =>
+              Effect.fail(
+                new AuthError({
+                  message: "Unauthorized request.",
+                  status: 401,
+                  code: "internal_error",
+                  retryable: true,
+                }),
+              ),
+          },
+        },
+      });
+
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const response = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: "t3_session_test=possibly-valid-session",
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly authenticated: boolean;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(body.authenticated, false);
+      assert.equal(response.headers.get("set-cookie"), null);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("clears legacy auth session cookies when reading session state", () =>
+    Effect.gen(function* () {
+      const config = yield* buildAppUnderTest();
+
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const legacyCookieNames = resolveLegacySessionCookieNames({ port: config.port });
+      const response = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: legacyCookieNames
+              .map((cookieName, index) => `${cookieName}=invalid-session-token-${index}`)
+              .join("; "),
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly authenticated: boolean;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(body.authenticated, false);
+      for (const cookieName of legacyCookieNames) {
+        assertInclude(response.headers.get("set-cookie") ?? "", `${cookieName}=`);
+      }
+      assertInclude(response.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("migrates valid legacy auth session cookies when reading session state", () =>
+    Effect.gen(function* () {
+      const config = yield* buildAppUnderTest();
+
+      const { response: bootstrapResponse, cookie: setCookie } = yield* bootstrapBrowserSession();
+
+      assert.equal(bootstrapResponse.status, 200);
+      assert.isDefined(setCookie);
+
+      const token = extractSessionTokenFromSetCookie(setCookie ?? "");
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const legacyCookieName = resolveLegacySessionCookieNames({ port: config.port })[0]!;
+      const response = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: `${legacyCookieName}=${token}`,
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly authenticated: boolean;
+        readonly auth: {
+          readonly sessionCookieName: string;
+        };
+        readonly sessionMethod?: string;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(body.authenticated, true);
+      assert.equal(body.sessionMethod, "browser-session-cookie");
+      assertInclude(
+        response.headers.get("set-cookie") ?? "",
+        `${body.auth.sessionCookieName}=${token}`,
+      );
+      assertInclude(response.headers.get("set-cookie") ?? "", `${legacyCookieName}=`);
+      assertInclude(response.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "reissues the token that actually authenticated when multiple legacy cookies are present",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* buildAppUnderTest();
+
+        const { response: bootstrapResponse, cookie: setCookie } = yield* bootstrapBrowserSession();
+
+        assert.equal(bootstrapResponse.status, 200);
+        assert.isDefined(setCookie);
+
+        const validToken = extractSessionTokenFromSetCookie(setCookie ?? "");
+        const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+        const [legacyCookieNameA, legacyCookieNameB] = resolveLegacySessionCookieNames({
+          port: config.port,
+        });
+        const response = yield* Effect.promise(() =>
+          fetch(sessionUrl, {
+            headers: {
+              cookie: `${legacyCookieNameA}=stale-session-token; ${legacyCookieNameB}=${validToken}`,
+            },
+          }),
+        );
+        const body = (yield* Effect.promise(() => response.json())) as {
+          readonly authenticated: boolean;
+          readonly auth: {
+            readonly sessionCookieName: string;
+          };
+          readonly sessionMethod?: string;
+        };
+
+        assert.equal(response.status, 200);
+        assert.equal(body.authenticated, true);
+        assert.equal(body.sessionMethod, "browser-session-cookie");
+        assertInclude(
+          response.headers.get("set-cookie") ?? "",
+          `${body.auth.sessionCookieName}=${validToken}`,
+        );
+        assert.equal(
+          (response.headers.get("set-cookie") ?? "").includes("stale-session-token"),
+          false,
+        );
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("clears legacy cookies even when the primary session cookie is already present", () =>
+    Effect.gen(function* () {
+      const config = yield* buildAppUnderTest();
+
+      const { response: bootstrapResponse, cookie: setCookie } = yield* bootstrapBrowserSession();
+
+      assert.equal(bootstrapResponse.status, 200);
+      assert.isDefined(setCookie);
+
+      const validToken = extractSessionTokenFromSetCookie(setCookie ?? "");
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const legacyCookieName = resolveLegacySessionCookieNames({ port: config.port })[0]!;
+      const sessionCookieName = resolveSessionCookieName({ stateDir: config.stateDir });
+      const response = yield* Effect.promise(() =>
+        fetch(sessionUrl, {
+          headers: {
+            cookie: `${sessionCookieName}=${validToken}; ${legacyCookieName}=${validToken}`,
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly authenticated: boolean;
+        readonly sessionMethod?: string;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(body.authenticated, true);
+      assert.equal(body.sessionMethod, "browser-session-cookie");
+      assertInclude(response.headers.get("set-cookie") ?? "", `${legacyCookieName}=`);
+      assertInclude(response.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("bootstraps a browser session and authenticates the session endpoint via cookie", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -887,6 +1201,339 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect(
+    "authenticates bearer sessions even when a stale legacy session cookie is still present",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* buildAppUnderTest();
+
+        const { body: bootstrapBody } = yield* bootstrapBearerSession();
+        const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+        const legacyCookieName = resolveLegacySessionCookieNames({ port: config.port })[0]!;
+        const sessionResponse = yield* Effect.promise(() =>
+          fetch(sessionUrl, {
+            headers: {
+              authorization: `Bearer ${bootstrapBody.sessionToken ?? ""}`,
+              cookie: `${legacyCookieName}=stale-session-token`,
+            },
+          }),
+        );
+        const sessionBody = (yield* Effect.promise(() => sessionResponse.json())) as {
+          readonly authenticated: boolean;
+          readonly sessionMethod?: string;
+        };
+
+        assert.equal(sessionResponse.status, 200);
+        assert.equal(sessionBody.authenticated, true);
+        assert.equal(sessionBody.sessionMethod, "bearer-session-token");
+        assertInclude(sessionResponse.headers.get("set-cookie") ?? "", `${legacyCookieName}=`);
+        assertInclude(sessionResponse.headers.get("set-cookie") ?? "", "Expires=");
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("takes over a standalone TUI session into a web-owned thread", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const codexHome = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-router-tui-takeover-home-",
+      });
+      const catalogPath = path.join(codexHome, "sessions", "index", "catalog.jsonl");
+      const now = new Date().toISOString();
+      const dispatchedCommands: Array<OrchestrationCommand> = [];
+      const providerStartCalls: Array<unknown> = [];
+      const ownershipUpdates: Array<unknown> = [];
+
+      yield* fileSystem.makeDirectory(path.dirname(catalogPath), { recursive: true });
+      yield* fileSystem.writeFileString(
+        catalogPath,
+        `${JSON.stringify({
+          session_id: "conv-standalone",
+          rollout_path: "sessions/2026/04/20/rollout-standalone.jsonl",
+          cwd_real: "/tmp/repo/subdir",
+          cwd_display: "/tmp/repo/subdir",
+          git_project_root: "/tmp/repo",
+          git_branch: "feature/takeover",
+          created_at: now,
+          last_event_at: now,
+          archived: false,
+          deleted: false,
+        })}\n`,
+      );
+
+      yield* buildAppUnderTest({
+        layers: {
+          serverSettings: {
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              providers: {
+                ...DEFAULT_SERVER_SETTINGS.providers,
+                codex: {
+                  ...DEFAULT_SERVER_SETTINGS.providers.codex,
+                  homePath: codexHome,
+                },
+              },
+            }),
+          },
+          orchestrationEngine: {
+            getReadModel: () =>
+              Effect.succeed({
+                snapshotSequence: 0,
+                updatedAt: now,
+                projects: [],
+                threads: [],
+              }),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatchedCommands.push(command);
+                return { sequence: dispatchedCommands.length };
+              }),
+          },
+          providerService: {
+            startSession: (_threadId, input) =>
+              Effect.sync(() => {
+                providerStartCalls.push(input);
+                return {
+                  provider: "everyCode" as const,
+                  status: "ready" as const,
+                  runtimeMode: input.runtimeMode,
+                  cwd: input.cwd,
+                  model: "gpt-5.4",
+                  threadId: input.threadId,
+                  resumeCursor: { conversationId: "conv-standalone" },
+                  createdAt: now,
+                  updatedAt: now,
+                };
+              }),
+          },
+          everyCodeAdapter: {
+            setThreadOwnership: (input) =>
+              Effect.sync(() => {
+                ownershipUpdates.push(input);
+                return {
+                  owner: "web" as const,
+                  tuiResumeCommand: "code resume conv-standalone -C /tmp/repo/subdir",
+                };
+              }),
+          },
+        },
+      });
+
+      const takeoverUrl = yield* getHttpServerUrl("/api/tui-sessions/takeover");
+      const sessionCookieHeader = yield* getAuthenticatedSessionCookieHeader();
+      const response = yield* Effect.promise(() =>
+        fetch(takeoverUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: sessionCookieHeader,
+          },
+          body: JSON.stringify({ sessionId: "conv-standalone" }),
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly threadId: ThreadId;
+        readonly projectId: ProjectId;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(providerStartCalls.length, 1);
+      assert.equal(ownershipUpdates.length, 1);
+      assert.deepStrictEqual((providerStartCalls[0] as { resumeCursor?: unknown })?.resumeCursor, {
+        conversationId: "conv-standalone",
+        rolloutPath: "sessions/2026/04/20/rollout-standalone.jsonl",
+      });
+      assert.deepStrictEqual(
+        dispatchedCommands.map((command) => command.type),
+        ["project.create", "thread.create", "thread.session.set"],
+      );
+      const projectCreate = dispatchedCommands[0];
+      assert.equal(projectCreate?.type, "project.create");
+      if (projectCreate?.type === "project.create") {
+        assert.equal(projectCreate.workspaceRoot, "/tmp/repo");
+      }
+      const threadCreate = dispatchedCommands[1];
+      assert.equal(threadCreate?.type, "thread.create");
+      if (threadCreate?.type === "thread.create") {
+        assert.equal(threadCreate.threadId, body.threadId);
+        assert.equal(threadCreate.projectId, body.projectId);
+        assert.equal(threadCreate.worktreePath, "/tmp/repo/subdir");
+        assert.equal(threadCreate.branch, "feature/takeover");
+      }
+      const sessionSet = dispatchedCommands[2];
+      assert.equal(sessionSet?.type, "thread.session.set");
+      if (sessionSet?.type === "thread.session.set") {
+        assert.isDefined(sessionSet.session.ownership);
+        assert.equal(sessionSet.session.ownership?.owner, "web");
+        assert.equal(
+          sessionSet.session.ownership?.tuiResumeCommand,
+          "code resume conv-standalone -C /tmp/repo/subdir",
+        );
+      }
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("reuses an existing T3 thread when taking over a known TUI session", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const codexHome = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-router-tui-reuse-home-",
+      });
+      const catalogPath = path.join(codexHome, "sessions", "index", "catalog.jsonl");
+      const now = new Date().toISOString();
+      const existingProjectId = ProjectId.make("project-existing");
+      const existingThreadId = ThreadId.make("thread-existing");
+      const dispatchedCommands: Array<OrchestrationCommand> = [];
+      const providerStartCalls: Array<unknown> = [];
+
+      yield* fileSystem.makeDirectory(path.dirname(catalogPath), { recursive: true });
+      yield* fileSystem.writeFileString(
+        catalogPath,
+        `${JSON.stringify({
+          session_id: "conv-existing",
+          rollout_path: "sessions/2026/04/20/rollout-existing.jsonl",
+          cwd_real: "/tmp/repo/subdir",
+          cwd_display: "/tmp/repo/subdir",
+          git_project_root: "/tmp/repo",
+          git_branch: "feature/resumed",
+          created_at: now,
+          last_event_at: now,
+          archived: false,
+          deleted: false,
+        })}\n`,
+      );
+
+      yield* buildAppUnderTest({
+        layers: {
+          serverSettings: {
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              providers: {
+                ...DEFAULT_SERVER_SETTINGS.providers,
+                codex: {
+                  ...DEFAULT_SERVER_SETTINGS.providers.codex,
+                  homePath: codexHome,
+                },
+              },
+            }),
+          },
+          orchestrationEngine: {
+            getReadModel: () =>
+              Effect.succeed({
+                snapshotSequence: 0,
+                updatedAt: now,
+                projects: [
+                  {
+                    id: existingProjectId,
+                    title: "repo",
+                    workspaceRoot: "/tmp/repo",
+                    defaultModelSelection: {
+                      provider: "everyCode" as const,
+                      model: "gpt-5.4",
+                    },
+                    scripts: [],
+                    createdAt: now,
+                    updatedAt: now,
+                    deletedAt: null,
+                  },
+                ],
+                threads: [
+                  {
+                    id: existingThreadId,
+                    projectId: existingProjectId,
+                    title: "repo",
+                    modelSelection: {
+                      provider: "everyCode" as const,
+                      model: "gpt-5.4",
+                    },
+                    interactionMode: "default" as const,
+                    runtimeMode: "full-access" as const,
+                    branch: "old-branch",
+                    worktreePath: null,
+                    createdAt: now,
+                    updatedAt: now,
+                    archivedAt: now,
+                    latestTurn: null,
+                    messages: [],
+                    session: {
+                      threadId: existingThreadId,
+                      status: "stopped" as const,
+                      providerName: "everyCode",
+                      runtimeMode: "full-access" as const,
+                      ownership: {
+                        owner: "tui" as const,
+                        tuiResumeCommand: "code resume conv-existing -C /tmp/repo/subdir",
+                      },
+                      activeTurnId: null,
+                      lastError: null,
+                      updatedAt: now,
+                    },
+                    activities: [],
+                    proposedPlans: [],
+                    checkpoints: [],
+                    deletedAt: null,
+                  },
+                ],
+              }),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatchedCommands.push(command);
+                return { sequence: dispatchedCommands.length };
+              }),
+          },
+          providerService: {
+            startSession: (_threadId, input) =>
+              Effect.sync(() => {
+                providerStartCalls.push(input);
+                return {
+                  provider: "everyCode" as const,
+                  status: "ready" as const,
+                  runtimeMode: input.runtimeMode,
+                  cwd: input.cwd,
+                  model: "gpt-5.4",
+                  threadId: input.threadId,
+                  resumeCursor: { conversationId: "conv-existing" },
+                  createdAt: now,
+                  updatedAt: now,
+                };
+              }),
+          },
+        },
+      });
+
+      const takeoverUrl = yield* getHttpServerUrl("/api/tui-sessions/takeover");
+      const sessionCookieHeader = yield* getAuthenticatedSessionCookieHeader();
+      const response = yield* Effect.promise(() =>
+        fetch(takeoverUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: sessionCookieHeader,
+          },
+          body: JSON.stringify({ sessionId: "conv-existing" }),
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly threadId: ThreadId;
+        readonly projectId: ProjectId;
+      };
+
+      assert.equal(response.status, 200);
+      assert.equal(body.threadId, existingThreadId);
+      assert.equal(body.projectId, existingProjectId);
+      assert.equal(providerStartCalls.length, 1);
+      assert.deepStrictEqual((providerStartCalls[0] as { resumeCursor?: unknown })?.resumeCursor, {
+        conversationId: "conv-existing",
+        rolloutPath: "sessions/2026/04/20/rollout-existing.jsonl",
+      });
+      assert.deepStrictEqual(
+        dispatchedCommands.map((command) => command.type),
+        ["thread.meta.update", "thread.unarchive", "thread.session.set"],
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("issues short-lived websocket tokens for authenticated bearer sessions", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -932,7 +1579,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         );
 
         assert.equal(response.status, 204);
-        assert.equal(response.headers.get("access-control-allow-origin"), "*");
+        assert.equal(
+          response.headers.get("access-control-allow-origin"),
+          "http://192.168.86.35:3773",
+        );
+        assert.equal(response.headers.get("access-control-allow-credentials"), "true");
         assert.deepEqual(splitHeaderTokens(response.headers.get("access-control-allow-methods")), [
           "GET",
           "OPTIONS",
@@ -961,12 +1612,90 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         }),
       );
       const body = (yield* Effect.promise(() => response.json())) as {
-        readonly error?: string;
+        readonly error?: {
+          readonly code?: string;
+          readonly message?: string;
+        };
       };
 
       assert.equal(response.status, 401);
-      assert.equal(response.headers.get("access-control-allow-origin"), "*");
-      assert.equal(body.error, "Authentication required.");
+      assert.equal(
+        response.headers.get("access-control-allow-origin"),
+        "http://192.168.86.35:3773",
+      );
+      assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+      assert.equal(body.error?.message, "Authentication required.");
+      assert.equal(body.error?.code, "authentication_required");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("clears stale auth session cookies on websocket-token auth failures", () =>
+    Effect.gen(function* () {
+      const config = yield* buildAppUnderTest();
+
+      const wsTokenUrl = yield* getHttpServerUrl("/api/auth/ws-token");
+      const legacyCookieNames = resolveLegacySessionCookieNames({ port: config.port });
+      const response = yield* Effect.promise(() =>
+        fetch(wsTokenUrl, {
+          method: "POST",
+          headers: {
+            cookie: legacyCookieNames
+              .map((cookieName, index) => `${cookieName}=stale-session-token-${index}`)
+              .join("; "),
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly error?: {
+          readonly code?: string;
+          readonly message?: string;
+        };
+      };
+
+      assert.equal(response.status, 401);
+      assert.equal(body.error?.code, "invalid_session");
+      for (const cookieName of legacyCookieNames) {
+        assertInclude(response.headers.get("set-cookie") ?? "", `${cookieName}=`);
+      }
+      assertInclude(response.headers.get("set-cookie") ?? "", "Expires=");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("clears empty auth session cookies on websocket-token auth failures", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+
+      const sessionUrl = yield* getHttpServerUrl("/api/auth/session");
+      const initialResponse = yield* Effect.promise(() => fetch(sessionUrl));
+      const initialBody = (yield* Effect.promise(() => initialResponse.json())) as {
+        readonly auth: {
+          readonly sessionCookieName: string;
+        };
+      };
+
+      const wsTokenUrl = yield* getHttpServerUrl("/api/auth/ws-token");
+      const response = yield* Effect.promise(() =>
+        fetch(wsTokenUrl, {
+          method: "POST",
+          headers: {
+            cookie: `${initialBody.auth.sessionCookieName}=`,
+          },
+        }),
+      );
+      const body = (yield* Effect.promise(() => response.json())) as {
+        readonly error?: {
+          readonly code?: string;
+          readonly message?: string;
+        };
+      };
+
+      assert.equal(response.status, 401);
+      assert.equal(body.error?.code, "invalid_session");
+      assertInclude(
+        response.headers.get("set-cookie") ?? "",
+        `${initialBody.auth.sessionCookieName}=`,
+      );
+      assertInclude(response.headers.get("set-cookie") ?? "", "Expires=");
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -1081,11 +1810,19 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         },
       });
       const pairedBody = (yield* pairedResponse.json) as {
-        readonly error: string;
+        readonly error: {
+          readonly code: string;
+          readonly message: string;
+          readonly retryable: boolean;
+        };
       };
 
       assert.equal(pairedResponse.status, 403);
-      assert.equal(pairedBody.error, "Only owner sessions can create pairing credentials.");
+      assert.deepEqual(pairedBody.error, {
+        code: "forbidden",
+        message: "Only owner sessions can create pairing credentials.",
+        retryable: false,
+      });
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -1175,7 +1912,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         },
       });
       const pairedClientPairingBody = (yield* pairedClientPairingResponse.json) as {
-        readonly error: string;
+        readonly error: {
+          readonly code: string;
+          readonly message: string;
+          readonly retryable: boolean;
+        };
       };
 
       assert.equal(listBeforeResponse.status, 200);
@@ -1196,7 +1937,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.lengthOf(clientsAfter, 1);
       assert.equal(clientsAfter[0]?.current, true);
       assert.equal(pairedClientPairingResponse.status, 401);
-      assert.equal(pairedClientPairingBody.error, "Unauthorized request.");
+      assert.deepEqual(pairedClientPairingBody.error, {
+        code: "revoked_session",
+        message: "Unauthorized request.",
+        retryable: false,
+      });
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -1264,9 +2009,21 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       assert.equal(first.response.status, 200);
       assert.equal(second.response.status, 401);
-      assert.equal(
-        (second.body as { readonly error?: string }).error,
-        "Invalid bootstrap credential.",
+      assert.deepEqual(
+        (
+          second.body as {
+            readonly error?: {
+              readonly code: string;
+              readonly message: string;
+              readonly retryable: boolean;
+            };
+          }
+        ).error,
+        {
+          code: "invalid_bootstrap_credential",
+          message: "Invalid bootstrap credential.",
+          retryable: false,
+        },
       );
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
@@ -1607,7 +2364,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
 
       assert.equal(response.status, 204);
-      assert.equal(response.headers["access-control-allow-origin"], "*");
+      assert.equal(response.headers["access-control-allow-origin"], "http://localhost:5733");
+      assert.equal(response.headers["access-control-allow-credentials"], "true");
       assert.deepEqual(localTraceRecords, [
         {
           type: "otlp-span",
@@ -1672,7 +2430,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
 
       assert.equal(response.status, 204);
-      assert.equal(response.headers.get("access-control-allow-origin"), "*");
+      assert.equal(response.headers.get("access-control-allow-origin"), "http://localhost:5733");
+      assert.equal(response.headers.get("access-control-allow-credentials"), "true");
       assert.deepEqual(splitHeaderTokens(response.headers.get("access-control-allow-methods")), [
         "GET",
         "OPTIONS",

@@ -55,6 +55,7 @@ const fakeEveryCodeAdapter: EveryCodeAdapterShape = {
   respondToRequest: vi.fn(),
   respondToUserInput: vi.fn(),
   stopSession: vi.fn(),
+  setThreadOwnership: vi.fn(),
   listSessions: vi.fn(),
   hasSession: vi.fn(),
   readThread: vi.fn(),

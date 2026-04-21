@@ -98,6 +98,7 @@ const STATE_DIR = Path.join(BASE_DIR, "userdata");
 const DESKTOP_SETTINGS_PATH = Path.join(STATE_DIR, "desktop-settings.json");
 const CLIENT_SETTINGS_PATH = Path.join(STATE_DIR, "client-settings.json");
 const SAVED_ENVIRONMENT_REGISTRY_PATH = Path.join(STATE_DIR, "saved-environments.json");
+const BACKEND_READINESS_PATH = "/api/auth/session";
 const DESKTOP_SCHEME = "t3";
 const ROOT_DIR = Path.resolve(__dirname, "../../..");
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -375,6 +376,7 @@ async function waitForBackendHttpReady(
 
   try {
     await waitForHttpReady(baseUrl, {
+      path: BACKEND_READINESS_PATH,
       ...options,
       signal: controller.signal,
     });
@@ -1920,6 +1922,11 @@ function createWindow(): BrowserWindow {
 // Must be called synchronously at the top level — before `app.whenReady()`.
 app.setPath("userData", resolveUserDataPath());
 
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
+
 configureAppIdentity();
 
 async function bootstrap(): Promise<void> {
@@ -1999,6 +2006,25 @@ app.on("before-quit", () => {
   cancelBackendReadinessWait();
   stopBackend();
   restoreStdIoCapture?.();
+});
+
+app.on("second-instance", () => {
+  const existingWindow = mainWindow ?? BrowserWindow.getAllWindows()[0];
+  if (existingWindow) {
+    revealWindow(existingWindow);
+    return;
+  }
+
+  if (!app.isReady()) {
+    return;
+  }
+
+  if (isDevelopment) {
+    mainWindow = createWindow();
+    return;
+  }
+
+  ensureInitialBackendWindowOpen();
 });
 
 app

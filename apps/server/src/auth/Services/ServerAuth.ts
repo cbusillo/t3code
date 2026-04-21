@@ -1,4 +1,5 @@
 import type {
+  AuthErrorCode,
   AuthBearerBootstrapResult,
   AuthBootstrapResult,
   AuthClientMetadata,
@@ -19,6 +20,7 @@ import type { SessionRole } from "./SessionCredentialService.ts";
 
 export interface AuthenticatedSession {
   readonly sessionId: AuthSessionId;
+  readonly token: string;
   readonly subject: string;
   readonly method: ServerAuthSessionMethod;
   readonly role: SessionRole;
@@ -28,7 +30,10 @@ export interface AuthenticatedSession {
 export class AuthError extends Data.TaggedError("AuthError")<{
   readonly message: string;
   readonly status?: 400 | 401 | 403 | 500;
+  readonly code?: AuthErrorCode;
+  readonly retryable?: boolean;
   readonly cause?: unknown;
+  readonly sessionCookieNamesToClear?: ReadonlyArray<string>;
 }> {}
 
 export interface ServerAuthShape {

@@ -723,6 +723,97 @@ describe("ProviderRuntimeIngestion", () => {
     expect(message?.streaming).toBe(false);
   });
 
+  it("strips managed handoff preambles from finalized assistant messages", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "content.delta",
+      eventId: asEventId("evt-message-delta-preamble"),
+      provider: "codex",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-preamble"),
+      itemId: asItemId("item-preamble"),
+      payload: {
+        streamKind: "assistant_text",
+        delta: [
+          "Context: compacted handoff",
+          "",
+          "== System Status ==",
+          "mode: owner",
+          "session: active",
+          "",
+          "Visible answer.",
+        ].join("\n"),
+      },
+    });
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-message-completed-preamble"),
+      provider: "codex",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-preamble"),
+      itemId: asItemId("item-preamble"),
+      payload: {
+        itemType: "assistant_message",
+        status: "completed",
+      },
+    });
+
+    const thread = await waitForThread(harness.engine, (entry) =>
+      entry.messages.some(
+        (message: ProviderRuntimeTestMessage) =>
+          message.id === "assistant:item-preamble" && !message.streaming,
+      ),
+    );
+    const message = thread.messages.find(
+      (entry: ProviderRuntimeTestMessage) => entry.id === "assistant:item-preamble",
+    );
+    expect(message?.text).toBe("Visible answer.");
+  });
+
+  it("strips managed handoff preambles from assistant fallback detail", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-assistant-item-completed-preamble-fallback"),
+      provider: "codex",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-preamble-fallback"),
+      itemId: asItemId("item-preamble-fallback"),
+      payload: {
+        itemType: "assistant_message",
+        status: "completed",
+        detail: [
+          "Context:",
+          "repo: t3code",
+          "thread: current",
+          "",
+          "== System Status ==",
+          "mode: owner",
+          "",
+          "Recovered answer.",
+        ].join("\n"),
+      },
+    });
+
+    const thread = await waitForThread(harness.engine, (entry) =>
+      entry.messages.some(
+        (message: ProviderRuntimeTestMessage) =>
+          message.id === "assistant:item-preamble-fallback" && !message.streaming,
+      ),
+    );
+    const message = thread.messages.find(
+      (entry: ProviderRuntimeTestMessage) => entry.id === "assistant:item-preamble-fallback",
+    );
+    expect(message?.text).toBe("Recovered answer.");
+  });
+
   it("projects completed plan items into first-class proposed plans", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();
@@ -1902,6 +1993,41 @@ describe("ProviderRuntimeIngestion", () => {
         (activity: ProviderRuntimeTestActivity) => activity.kind === "tool.started",
       ),
     ).toBe(true);
+  });
+
+  it("prefers native ownership from provider thread events", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+
+    harness.emit({
+      type: "thread.started",
+      eventId: asEventId("evt-thread-started-ownership"),
+      provider: "everyCode",
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      raw: {
+        source: "everyCode.app-server.notification",
+        method: "thread/started",
+        payload: {
+          thread: {
+            ownership: {
+              owner: "tui",
+              tuiResumeCommand: "code resume conv-ownership",
+            },
+          },
+        },
+      },
+    });
+
+    const thread = await waitForThread(
+      harness.engine,
+      (entry) => entry.session?.ownership?.owner === "tui",
+    );
+
+    expect(thread.session?.ownership).toEqual({
+      owner: "tui",
+      tuiResumeCommand: "code resume conv-ownership",
+    });
   });
 
   it("consumes P1 runtime events into thread metadata, diff checkpoints, and activities", async () => {

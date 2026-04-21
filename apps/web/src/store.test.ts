@@ -900,6 +900,39 @@ describe("incremental orchestration updates", () => {
     expect(threadsOf(next)[0]?.messages).toHaveLength(1);
   });
 
+  it("strips managed handoff preambles from visible assistant messages", () => {
+    const thread = makeThread({
+      messages: [
+        {
+          id: MessageId.make("assistant-1"),
+          role: "assistant",
+          text: "Context: compacted handoff\n\n== System Status ==\nmode: owner\n\n",
+          turnId: TurnId.make("turn-1"),
+          createdAt: "2026-02-27T00:00:00.000Z",
+          streaming: true,
+        },
+      ],
+    });
+    const state = makeState(thread);
+
+    const next = applyOrchestrationEvent(
+      state,
+      makeEvent("thread.message-sent", {
+        threadId: thread.id,
+        messageId: MessageId.make("assistant-1"),
+        role: "assistant",
+        text: "Visible answer.",
+        turnId: TurnId.make("turn-1"),
+        streaming: false,
+        createdAt: "2026-02-27T00:00:01.000Z",
+        updatedAt: "2026-02-27T00:00:01.000Z",
+      }),
+      localEnvironmentId,
+    );
+
+    expect(threadsOf(next)[0]?.messages[0]?.text).toBe("Visible answer.");
+  });
+
   it("does not regress latestTurn when an older turn diff completes late", () => {
     const state = makeState(
       makeThread({

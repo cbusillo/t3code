@@ -7,6 +7,8 @@ import { Effect } from "effect";
 
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 import {
+  findProjectById,
+  listThreadsByProjectId,
   requireProject,
   requireProjectAbsent,
   requireThread,
@@ -14,6 +16,19 @@ import {
   requireThreadAbsent,
   requireThreadNotArchived,
 } from "./commandInvariants.ts";
+import {
+  refreshSessionOwnershipCwd,
+  sessionOwnershipEquals,
+} from "../provider/sessionOwnership.ts";
+
+function resolveEveryCodeOwnershipProvider(input: {
+  readonly sessionProviderName: string | null | undefined;
+  readonly modelProvider: OrchestrationReadModel["threads"][number]["modelSelection"]["provider"];
+}): "everyCode" | null {
+  return input.sessionProviderName === "everyCode" || input.modelProvider === "everyCode"
+    ? "everyCode"
+    : null;
+}
 
 const nowIso = () => new Date().toISOString();
 const defaultMetadata: Omit<OrchestrationEvent, "sequence" | "type" | "payload"> = {
@@ -45,6 +60,30 @@ function withEventBase(
     correlationId: input.commandId,
     metadata: input.metadata ?? {},
   };
+}
+
+function tuiOwnershipBlockedDetail(action: string): string {
+  return `This Every Code thread is currently owned by the TUI. Take over in web before ${action}.`;
+}
+
+function rejectThreadMutationWhenTuiOwned(input: {
+  readonly commandType: OrchestrationCommand["type"];
+  readonly session:
+    | { readonly ownership?: { readonly owner?: string | null } | null }
+    | null
+    | undefined;
+  readonly action: string;
+}): Effect.Effect<void, OrchestrationCommandInvariantError> {
+  if (input.session?.ownership?.owner !== "tui") {
+    return Effect.void;
+  }
+
+  return Effect.fail(
+    new OrchestrationCommandInvariantError({
+      commandType: input.commandType,
+      detail: tuiOwnershipBlockedDetail(input.action),
+    }),
+  );
 }
 
 export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand")(function* ({
@@ -86,13 +125,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "project.meta.update": {
-      yield* requireProject({
+      const project = yield* requireProject({
         readModel,
         command,
         projectId: command.projectId,
       });
       const occurredAt = nowIso();
-      return {
+      const projectMetaUpdatedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...withEventBase({
           aggregateKind: "project",
           aggregateId: command.projectId,
@@ -111,6 +150,59 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: occurredAt,
         },
       };
+
+      if (command.workspaceRoot === undefined) {
+        return projectMetaUpdatedEvent;
+      }
+
+      const refreshedSessionEvents = listThreadsByProjectId(readModel, command.projectId).flatMap(
+        (thread) => {
+          if (!thread.session || thread.worktreePath !== null) {
+            return [];
+          }
+
+          const refreshedOwnership = refreshSessionOwnershipCwd({
+            ownership: thread.session.ownership,
+            provider: resolveEveryCodeOwnershipProvider({
+              sessionProviderName: thread.session.providerName,
+              modelProvider: thread.modelSelection.provider,
+            }),
+            cwd: command.workspaceRoot ?? project.workspaceRoot,
+          });
+
+          if (
+            !refreshedOwnership ||
+            sessionOwnershipEquals(refreshedOwnership, thread.session.ownership)
+          ) {
+            return [];
+          }
+
+          return [
+            {
+              ...withEventBase({
+                aggregateKind: "thread",
+                aggregateId: thread.id,
+                occurredAt,
+                commandId: command.commandId,
+                metadata: {},
+              }),
+              type: "thread.session-set" as const,
+              payload: {
+                threadId: thread.id,
+                session: {
+                  ...thread.session,
+                  ownership: refreshedOwnership,
+                  updatedAt: occurredAt,
+                },
+              },
+            },
+          ];
+        },
+      );
+
+      return refreshedSessionEvents.length > 0
+        ? [projectMetaUpdatedEvent, ...refreshedSessionEvents]
+        : projectMetaUpdatedEvent;
     }
 
     case "project.delete": {
@@ -170,10 +262,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.delete": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "deleting it",
       });
       const occurredAt = nowIso();
       return {
@@ -192,10 +289,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.archive": {
-      yield* requireThreadNotArchived({
+      const thread = yield* requireThreadNotArchived({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "archiving it",
       });
       const occurredAt = nowIso();
       return {
@@ -237,13 +339,18 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.meta.update": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "editing it",
+      });
       const occurredAt = nowIso();
-      return {
+      const threadMetaUpdatedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
@@ -262,13 +369,132 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: occurredAt,
         },
       };
+
+      if (!thread.session || command.worktreePath === undefined) {
+        return threadMetaUpdatedEvent;
+      }
+
+      const project = findProjectById(readModel, thread.projectId);
+      const nextCwd = command.worktreePath ?? project?.workspaceRoot;
+      const refreshedOwnership = refreshSessionOwnershipCwd({
+        ownership: thread.session.ownership,
+        provider: resolveEveryCodeOwnershipProvider({
+          sessionProviderName: thread.session.providerName,
+          modelProvider: thread.modelSelection.provider,
+        }),
+        ...(nextCwd ? { cwd: nextCwd } : {}),
+      });
+
+      if (!refreshedOwnership) {
+        return threadMetaUpdatedEvent;
+      }
+
+      if (sessionOwnershipEquals(refreshedOwnership, thread.session.ownership)) {
+        return threadMetaUpdatedEvent;
+      }
+
+      return [
+        threadMetaUpdatedEvent,
+        {
+          ...withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt,
+            commandId: command.commandId,
+            metadata: {},
+          }),
+          type: "thread.session-set",
+          payload: {
+            threadId: command.threadId,
+            session: {
+              ...thread.session,
+              ownership: refreshedOwnership,
+              updatedAt: occurredAt,
+            },
+          },
+        },
+      ];
     }
 
-    case "thread.runtime-mode.set": {
-      yield* requireThread({
+    case "thread.branch.observed": {
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      const occurredAt = nowIso();
+      const threadMetaUpdatedEvent: Omit<OrchestrationEvent, "sequence"> = {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.meta-updated",
+        payload: {
+          threadId: command.threadId,
+          branch: command.branch,
+          worktreePath: command.worktreePath,
+          updatedAt: occurredAt,
+        },
+      };
+
+      if (!thread.session) {
+        return threadMetaUpdatedEvent;
+      }
+
+      const project = findProjectById(readModel, thread.projectId);
+      const nextCwd = command.worktreePath ?? project?.workspaceRoot;
+      const refreshedOwnership = refreshSessionOwnershipCwd({
+        ownership: thread.session.ownership,
+        provider: resolveEveryCodeOwnershipProvider({
+          sessionProviderName: thread.session.providerName,
+          modelProvider: thread.modelSelection.provider,
+        }),
+        ...(nextCwd ? { cwd: nextCwd } : {}),
+      });
+
+      if (!refreshedOwnership) {
+        return threadMetaUpdatedEvent;
+      }
+
+      if (sessionOwnershipEquals(refreshedOwnership, thread.session.ownership)) {
+        return threadMetaUpdatedEvent;
+      }
+
+      return [
+        threadMetaUpdatedEvent,
+        {
+          ...withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt,
+            commandId: command.commandId,
+            metadata: {},
+          }),
+          type: "thread.session-set",
+          payload: {
+            threadId: command.threadId,
+            session: {
+              ...thread.session,
+              ownership: refreshedOwnership,
+              updatedAt: occurredAt,
+            },
+          },
+        },
+      ];
+    }
+
+    case "thread.runtime-mode.set": {
+      const thread = yield* requireThread({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "changing the runtime mode",
       });
       const occurredAt = nowIso();
       return {
@@ -288,10 +514,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.interaction-mode.set": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "changing the interaction mode",
       });
       const occurredAt = nowIso();
       return {
@@ -315,6 +546,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: targetThread.session,
+        action: "sending another turn",
       });
       const sourceProposedPlan = command.sourceProposedPlan;
       const sourceThread = sourceProposedPlan
@@ -419,10 +655,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.turn.interrupt": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "interrupting the turn",
       });
       return {
         ...withEventBase({
@@ -441,10 +682,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.approval.respond": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "responding to approvals",
       });
       return {
         ...withEventBase({
@@ -467,10 +713,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.user-input.respond": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "responding to user input",
       });
       return {
         ...withEventBase({
@@ -493,10 +744,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.checkpoint.revert": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "reverting checkpoints",
       });
       return {
         ...withEventBase({
@@ -515,10 +771,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.session.stop": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
+      });
+      yield* rejectThreadMutationWhenTuiOwned({
+        commandType: command.type,
+        session: thread.session,
+        action: "stopping the session",
       });
       return {
         ...withEventBase({
@@ -544,7 +805,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       const thread = readModel.threads.find((entry) => entry.id === command.threadId);
       const sessionProvider = thread?.session?.providerName;
       const threadProvider = thread?.modelSelection.provider;
-      if (sessionProvider !== "everyCode" && threadProvider !== "everyCode") {
+      if (
+        command.target === "tui" &&
+        sessionProvider !== "everyCode" &&
+        threadProvider !== "everyCode"
+      ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: "Session handoff is currently only supported for Every Code threads.",
@@ -553,7 +818,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       if (thread?.session === null) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: "Start an Every Code session before handing it off.",
+          detail:
+            command.target === "tui"
+              ? "Start an Every Code session before handing it off."
+              : "Start a session before taking it over in web.",
         });
       }
       return {

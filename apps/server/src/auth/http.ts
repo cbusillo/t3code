@@ -1,4 +1,5 @@
 import {
+  type AuthErrorResponse,
   type AuthBearerBootstrapResult,
   AuthBootstrapInput,
   AuthCreatePairingCredentialInput,
@@ -6,27 +7,85 @@ import {
   AuthRevokePairingLinkInput,
   type AuthWebSocketTokenResult,
 } from "@t3tools/contracts";
-import { DateTime, Effect, Schema } from "effect";
+import { DateTime, Effect, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
+import { ServerConfig } from "../config.ts";
 import { AuthError, ServerAuth } from "./Services/ServerAuth.ts";
 import { SessionCredentialService } from "./Services/SessionCredentialService.ts";
-import { deriveAuthClientMetadata } from "./utils.ts";
+import { deriveAuthClientMetadata, resolveLegacySessionCookieNames } from "./utils.ts";
+
+const AUTH_SESSION_COOKIE_OPTIONS = {
+  httpOnly: true,
+  path: "/",
+  sameSite: "lax" as const,
+};
+
+function clearSessionCookie(cookieName: string) {
+  return HttpServerResponse.setCookie(cookieName, "", {
+    ...AUTH_SESSION_COOKIE_OPTIONS,
+    expires: new Date(0),
+  });
+}
+
+function getLegacySessionCookieTokens(input: {
+  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly legacyCookieNames: ReadonlyArray<string>;
+}): ReadonlyArray<readonly [string, string]> {
+  const tokens: Array<readonly [string, string]> = [];
+  for (const cookieName of input.legacyCookieNames) {
+    const cookieValue = input.request.cookies[cookieName];
+    if (typeof cookieValue === "string" && cookieValue.length > 0) {
+      tokens.push([cookieName, cookieValue]);
+    }
+  }
+  return tokens;
+}
+
+const applySessionCookieClears = (
+  response: HttpServerResponse.HttpServerResponse,
+  cookieNames: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    let nextResponse = response;
+    for (const cookieName of cookieNames) {
+      nextResponse = yield* nextResponse.pipe(clearSessionCookie(cookieName));
+    }
+    return nextResponse;
+  });
 
 export const respondToAuthError = (error: AuthError) =>
   Effect.gen(function* () {
+    const code =
+      error.code ??
+      ((error.status ?? 500) >= 500
+        ? "internal_error"
+        : error.status === 403
+          ? "forbidden"
+          : error.status === 400
+            ? "invalid_payload"
+            : "authentication_required");
+    const responseBody: AuthErrorResponse = {
+      error: {
+        code,
+        message: error.message,
+        retryable: error.retryable ?? (error.status ?? 500) >= 500,
+      },
+    };
     if ((error.status ?? 500) >= 500) {
       yield* Effect.logError("auth route failed", {
         message: error.message,
         cause: error.cause,
       });
     }
-    return HttpServerResponse.jsonUnsafe(
-      {
-        error: error.message,
-      },
-      { status: error.status ?? 500 },
-    );
+
+    const response = HttpServerResponse.jsonUnsafe(responseBody, { status: error.status ?? 500 });
+    const cookieNamesToClear = error.sessionCookieNamesToClear;
+    if (!cookieNamesToClear || cookieNamesToClear.length === 0) {
+      return response;
+    }
+
+    return yield* applySessionCookieClears(response, cookieNamesToClear);
   });
 
 export const authSessionRouteLayer = HttpRouter.add(
@@ -34,9 +93,66 @@ export const authSessionRouteLayer = HttpRouter.add(
   "/api/auth/session",
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const config = yield* ServerConfig;
     const serverAuth = yield* ServerAuth;
-    const session = yield* serverAuth.getSessionState(request);
-    return HttpServerResponse.jsonUnsafe(session, { status: 200 });
+    const sessions = yield* SessionCredentialService;
+    const legacySessionCookieNames = resolveLegacySessionCookieNames({ port: config.port });
+    const descriptor = yield* serverAuth.getDescriptor();
+    const sessionResult = yield* Effect.result(serverAuth.authenticateHttpRequest(request));
+
+    if (Result.isFailure(sessionResult)) {
+      const response = HttpServerResponse.jsonUnsafe(
+        {
+          authenticated: false,
+          auth: descriptor,
+        },
+        { status: 200 },
+      );
+      const cookieNamesToClear = sessionResult.failure.sessionCookieNamesToClear;
+      if (!cookieNamesToClear || cookieNamesToClear.length === 0) {
+        return response;
+      }
+
+      return yield* applySessionCookieClears(response, cookieNamesToClear);
+    }
+
+    const session = sessionResult.success;
+    let response = HttpServerResponse.jsonUnsafe(
+      {
+        authenticated: true,
+        auth: descriptor,
+        role: session.role,
+        sessionMethod: session.method,
+        ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+      },
+      { status: 200 },
+    );
+
+    const primaryCookieToken = request.cookies[sessions.cookieName];
+    const legacyCookieTokens = getLegacySessionCookieTokens({
+      request,
+      legacyCookieNames: legacySessionCookieNames,
+    });
+
+    if (legacyCookieTokens.length > 0) {
+      if (session.method === "browser-session-cookie" && session.expiresAt) {
+        if (typeof primaryCookieToken !== "string" || primaryCookieToken !== session.token) {
+          response = yield* response.pipe(
+            HttpServerResponse.setCookie(sessions.cookieName, session.token, {
+              expires: DateTime.toDate(session.expiresAt),
+              ...AUTH_SESSION_COOKIE_OPTIONS,
+            }),
+          );
+        }
+      }
+
+      return yield* applySessionCookieClears(
+        response,
+        legacyCookieTokens.map(([cookieName]) => cookieName),
+      );
+    }
+
+    return response;
   }),
 );
 
@@ -70,6 +186,8 @@ export const authBootstrapRouteLayer = HttpRouter.add(
           new AuthError({
             message: "Invalid bootstrap payload.",
             status: 400,
+            code: "invalid_payload",
+            retryable: false,
             cause,
           }),
       ),
@@ -82,9 +200,7 @@ export const authBootstrapRouteLayer = HttpRouter.add(
     return yield* HttpServerResponse.jsonUnsafe(result.response, { status: 200 }).pipe(
       HttpServerResponse.setCookie(sessions.cookieName, result.sessionToken, {
         expires: DateTime.toDate(result.response.expiresAt),
-        httpOnly: true,
-        path: "/",
-        sameSite: "lax",
+        ...AUTH_SESSION_COOKIE_OPTIONS,
       }),
     );
   }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
@@ -102,6 +218,8 @@ export const authBearerBootstrapRouteLayer = HttpRouter.add(
           new AuthError({
             message: "Invalid bootstrap payload.",
             status: 400,
+            code: "invalid_payload",
+            retryable: false,
             cause,
           }),
       ),
@@ -141,6 +259,8 @@ export const authPairingCredentialRouteLayer = HttpRouter.add(
       return yield* new AuthError({
         message: "Only owner sessions can create pairing credentials.",
         status: 403,
+        code: "forbidden",
+        retryable: false,
       });
     }
     const headers = yield* HttpServerRequest.schemaHeaders(PairingCredentialRequestHeaders).pipe(
@@ -149,6 +269,8 @@ export const authPairingCredentialRouteLayer = HttpRouter.add(
           new AuthError({
             message: "Invalid pairing credential request headers.",
             status: 400,
+            code: "invalid_payload",
+            retryable: false,
             cause,
           }),
       ),
@@ -160,6 +282,8 @@ export const authPairingCredentialRouteLayer = HttpRouter.add(
               new AuthError({
                 message: "Invalid pairing credential payload.",
                 status: 400,
+                code: "invalid_payload",
+                retryable: false,
                 cause,
               }),
           ),
@@ -178,6 +302,8 @@ const authenticateOwnerSession = Effect.gen(function* () {
     return yield* new AuthError({
       message: "Only owner sessions can manage network access.",
       status: 403,
+      code: "forbidden",
+      retryable: false,
     });
   }
   return { serverAuth, session } as const;
@@ -204,6 +330,8 @@ export const authPairingLinksRevokeRouteLayer = HttpRouter.add(
           new AuthError({
             message: "Invalid revoke pairing link payload.",
             status: 400,
+            code: "invalid_payload",
+            retryable: false,
             cause,
           }),
       ),
@@ -234,6 +362,8 @@ export const authClientsRevokeRouteLayer = HttpRouter.add(
           new AuthError({
             message: "Invalid revoke client payload.",
             status: 400,
+            code: "invalid_payload",
+            retryable: false,
             cause,
           }),
       ),

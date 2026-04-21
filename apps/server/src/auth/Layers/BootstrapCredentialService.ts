@@ -49,13 +49,29 @@ export const makeBootstrapCredentialService = Effect.gen(function* () {
     new BootstrapCredentialError({
       message,
       status: 401,
+      code: "invalid_bootstrap_credential",
     });
 
   const internalBootstrapCredentialError = (message: string, cause: unknown) =>
     new BootstrapCredentialError({
       message,
       status: 500,
+      code: "internal_error",
       cause,
+    });
+
+  const expiredBootstrapCredentialError = () =>
+    new BootstrapCredentialError({
+      message: "Bootstrap credential expired.",
+      status: 401,
+      code: "expired_bootstrap_credential",
+    });
+
+  const unavailableBootstrapCredentialError = () =>
+    new BootstrapCredentialError({
+      message: "Bootstrap credential is no longer available.",
+      status: 401,
+      code: "unavailable_bootstrap_credential",
     });
 
   const seedGrant = (credential: string, grant: StoredBootstrapGrant) =>
@@ -193,7 +209,7 @@ export const makeBootstrapCredentialService = Effect.gen(function* () {
               {
                 _tag: "error",
                 reason: "expired",
-                error: invalidBootstrapCredentialError("Bootstrap credential expired."),
+                error: expiredBootstrapCredentialError(),
               },
               next,
             ];
@@ -257,9 +273,7 @@ export const makeBootstrapCredentialService = Effect.gen(function* () {
       }
 
       if (matching.value.revokedAt !== null) {
-        return yield* invalidBootstrapCredentialError(
-          "Bootstrap credential is no longer available.",
-        );
+        return yield* unavailableBootstrapCredentialError();
       }
 
       if (matching.value.consumedAt !== null) {
@@ -267,10 +281,10 @@ export const makeBootstrapCredentialService = Effect.gen(function* () {
       }
 
       if (DateTime.isGreaterThanOrEqualTo(now, matching.value.expiresAt)) {
-        return yield* invalidBootstrapCredentialError("Bootstrap credential expired.");
+        return yield* expiredBootstrapCredentialError();
       }
 
-      return yield* invalidBootstrapCredentialError("Bootstrap credential is no longer available.");
+      return yield* unavailableBootstrapCredentialError();
     }).pipe(
       Effect.mapError((cause) =>
         cause instanceof BootstrapCredentialError

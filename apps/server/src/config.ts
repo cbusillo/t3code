@@ -195,6 +195,14 @@ function choosePreferredStateDir(input: {
   if (input.legacySummary.activeProjectCount < input.primarySummary.activeProjectCount) {
     return input.primaryStateDir;
   }
+
+  if (input.legacySummary.latestProjectUpdatedAt > input.primarySummary.latestProjectUpdatedAt) {
+    return input.legacyStateDir;
+  }
+  if (input.legacySummary.latestProjectUpdatedAt < input.primarySummary.latestProjectUpdatedAt) {
+    return input.primaryStateDir;
+  }
+
   return input.legacyStateDir;
 }
 

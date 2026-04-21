@@ -89,13 +89,13 @@ export const makeSessionCredentialService = Effect.gen(function* () {
   const connectedSessionsRef = yield* Ref.make(new Map<string, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
   const cookieName = resolveSessionCookieName({
-    mode: serverConfig.mode,
-    port: serverConfig.port,
+    stateDir: serverConfig.stateDir,
   });
 
   const toSessionCredentialError = (message: string) => (cause: unknown) =>
     new SessionCredentialError({
       message,
+      code: "internal_error",
       cause,
     });
 
@@ -258,6 +258,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (!encodedPayload || !signature) {
         return yield* new SessionCredentialError({
           message: "Malformed session token.",
+          code: "invalid_session",
         });
       }
 
@@ -265,6 +266,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (!timingSafeEqualBase64Url(signature, expectedSignature)) {
         return yield* new SessionCredentialError({
           message: "Invalid session token signature.",
+          code: "invalid_session",
         });
       }
 
@@ -273,6 +275,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           (cause) =>
             new SessionCredentialError({
               message: "Invalid session token payload.",
+              code: "invalid_session",
               cause,
             }),
         ),
@@ -282,6 +285,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (claims.exp <= now) {
         return yield* new SessionCredentialError({
           message: "Session token expired.",
+          code: "expired_session",
         });
       }
 
@@ -289,11 +293,13 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (Option.isNone(row)) {
         return yield* new SessionCredentialError({
           message: "Unknown session token.",
+          code: "invalid_session",
         });
       }
       if (row.value.revokedAt !== null) {
         return yield* new SessionCredentialError({
           message: "Session token revoked.",
+          code: "revoked_session",
         });
       }
 
@@ -312,6 +318,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           ? cause
           : new SessionCredentialError({
               message: "Failed to verify session credential.",
+              code: "internal_error",
               cause,
             }),
       ),
@@ -347,6 +354,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (!encodedPayload || !signature) {
         return yield* new SessionCredentialError({
           message: "Malformed websocket token.",
+          code: "invalid_session",
         });
       }
 
@@ -354,6 +362,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (!timingSafeEqualBase64Url(signature, expectedSignature)) {
         return yield* new SessionCredentialError({
           message: "Invalid websocket token signature.",
+          code: "invalid_session",
         });
       }
 
@@ -362,6 +371,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           (cause) =>
             new SessionCredentialError({
               message: "Invalid websocket token payload.",
+              code: "invalid_session",
               cause,
             }),
         ),
@@ -371,6 +381,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (claims.exp <= now) {
         return yield* new SessionCredentialError({
           message: "Websocket token expired.",
+          code: "expired_session",
         });
       }
 
@@ -378,16 +389,19 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       if (Option.isNone(row)) {
         return yield* new SessionCredentialError({
           message: "Unknown websocket session.",
+          code: "invalid_session",
         });
       }
       if (row.value.expiresAt.epochMilliseconds <= now) {
         return yield* new SessionCredentialError({
           message: "Websocket session expired.",
+          code: "expired_session",
         });
       }
       if (row.value.revokedAt !== null) {
         return yield* new SessionCredentialError({
           message: "Websocket session revoked.",
+          code: "revoked_session",
         });
       }
 
@@ -406,6 +420,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           ? cause
           : new SessionCredentialError({
               message: "Failed to verify websocket token.",
+              code: "internal_error",
               cause,
             }),
       ),

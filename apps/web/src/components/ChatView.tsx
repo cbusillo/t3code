@@ -179,6 +179,11 @@ import {
 } from "~/rpc/serverState";
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { retainThreadDetailSubscription } from "../environments/runtime/service";
+import {
+  getTuiOwnedThreadMutationTitle,
+  getTuiOwnedThreadReadOnlyReason,
+  resolveThreadOwnership,
+} from "../lib/threadOwnership";
 
 const IMAGE_ONLY_BOOTSTRAP_PROMPT =
   "[User attached one or more images without additional text. Respond using the conversation context and the attached image(s).]";
@@ -791,6 +796,22 @@ export default function ChatView(props: ChatViewProps) {
   );
   const isServerThread = routeKind === "server" && serverThread !== undefined;
   const activeThread = isServerThread ? serverThread : localDraftThread;
+  const sessionOwnership = resolveThreadOwnership(activeThread?.session);
+  const isEveryCodeThread =
+    activeThread?.modelSelection.provider === "everyCode" ||
+    activeThread?.session?.provider === "everyCode";
+  const isTuiOwnedThread = sessionOwnership.owner === "tui";
+  const threadReadOnlyReason = isTuiOwnedThread ? getTuiOwnedThreadReadOnlyReason() : null;
+  const warnThreadReadOnlyMutation = useEffectEvent((action: string) => {
+    if (threadReadOnlyReason === null) {
+      return false;
+    }
+    toastManager.add({
+      type: "warning",
+      title: getTuiOwnedThreadMutationTitle(action),
+    });
+    return true;
+  });
   const runtimeMode = composerRuntimeMode ?? activeThread?.runtimeMode ?? DEFAULT_RUNTIME_MODE;
   const interactionMode =
     composerInteractionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE;
@@ -1562,6 +1583,9 @@ export default function ChatView(props: ChatViewProps) {
     });
   });
   const addTerminalContextToDraft = useEffectEvent((selection: TerminalContextSelection) => {
+    if (threadReadOnlyReason !== null) {
+      return;
+    }
     composerRef.current?.addTerminalContext(selection);
   });
   const setTerminalOpen = useCallback(
@@ -1638,6 +1662,9 @@ export default function ChatView(props: ChatViewProps) {
     ) => {
       const api = readEnvironmentApi(environmentId);
       if (!api || !activeThreadId || !activeProject || !activeThread) return;
+      if (warnThreadReadOnlyMutation(`running ${script.name}`)) {
+        return;
+      }
       if (options?.rememberAsLastInvoked !== false) {
         setLastInvokedScriptByProjectId((current) => {
           if (current[activeProject.id] === script.id) return current;
@@ -1740,7 +1767,12 @@ export default function ChatView(props: ChatViewProps) {
       keybindingCommand: KeybindingCommand;
     }) => {
       const api = readEnvironmentApi(environmentId);
-      if (!api) return;
+      if (!api) {
+        throw new Error("Environment API unavailable.");
+      }
+      if (warnThreadReadOnlyMutation("editing project actions")) {
+        throw new Error(getTuiOwnedThreadMutationTitle("editing project actions"));
+      }
 
       await api.orchestration.dispatchCommand({
         type: "project.meta.update",
@@ -1838,6 +1870,7 @@ export default function ChatView(props: ChatViewProps) {
       const nextScripts = activeProject.scripts.filter((script) => script.id !== scriptId);
 
       const deletedName = activeProject.scripts.find((s) => s.id === scriptId)?.name;
+      const blockedMutationTitle = getTuiOwnedThreadMutationTitle("editing project actions");
 
       try {
         await persistProjectScripts({
@@ -1853,6 +1886,9 @@ export default function ChatView(props: ChatViewProps) {
           title: `Deleted action "${deletedName ?? "Unknown"}"`,
         });
       } catch (error) {
+        if (error instanceof Error && error.message === blockedMutationTitle) {
+          return;
+        }
         toastManager.add({
           type: "error",
           title: "Could not delete action",
@@ -1928,6 +1964,9 @@ export default function ChatView(props: ChatViewProps) {
       interactionMode: ProviderInteractionMode;
     }) => {
       if (!serverThread) {
+        return;
+      }
+      if (warnThreadReadOnlyMutation("changing thread settings")) {
         return;
       }
       const api = readEnvironmentApi(environmentId);
@@ -2309,6 +2348,9 @@ export default function ChatView(props: ChatViewProps) {
       const api = readEnvironmentApi(environmentId);
       const localApi = readLocalApi();
       if (!api || !localApi || !activeThread || isRevertingCheckpoint) return;
+      if (warnThreadReadOnlyMutation("reverting checkpoints")) {
+        return;
+      }
 
       if (!providerSupportsRollback) {
         const providerLabel = PROVIDER_DISPLAY_NAMES[rollbackProvider] ?? rollbackProvider;
@@ -2369,6 +2411,9 @@ export default function ChatView(props: ChatViewProps) {
     e?.preventDefault();
     const api = readEnvironmentApi(environmentId);
     if (!api || !activeThread || isSendBusy || isConnecting || sendInFlightRef.current) return;
+    if (warnThreadReadOnlyMutation("sending another turn")) {
+      return;
+    }
     if (activePendingProgress) {
       onAdvanceActivePendingUserInput();
       return;
@@ -2661,6 +2706,9 @@ export default function ChatView(props: ChatViewProps) {
   const onInterrupt = async () => {
     const api = readEnvironmentApi(environmentId);
     if (!api || !activeThread) return;
+    if (warnThreadReadOnlyMutation("interrupting the turn")) {
+      return;
+    }
     await api.orchestration.dispatchCommand({
       type: "thread.turn.interrupt",
       commandId: newCommandId(),
@@ -2673,6 +2721,9 @@ export default function ChatView(props: ChatViewProps) {
     async (requestId: ApprovalRequestId, decision: ProviderApprovalDecision) => {
       const api = readEnvironmentApi(environmentId);
       if (!api || !activeThreadId) return;
+      if (warnThreadReadOnlyMutation("responding to approvals")) {
+        return;
+      }
 
       setRespondingRequestIds((existing) =>
         existing.includes(requestId) ? existing : [...existing, requestId],
@@ -2701,6 +2752,9 @@ export default function ChatView(props: ChatViewProps) {
     async (requestId: ApprovalRequestId, answers: Record<string, unknown>) => {
       const api = readEnvironmentApi(environmentId);
       if (!api || !activeThreadId) return;
+      if (warnThreadReadOnlyMutation("responding to user input")) {
+        return;
+      }
 
       setRespondingUserInputRequestIds((existing) =>
         existing.includes(requestId) ? existing : [...existing, requestId],
@@ -2848,6 +2902,9 @@ export default function ChatView(props: ChatViewProps) {
       ) {
         return;
       }
+      if (warnThreadReadOnlyMutation("sending another turn")) {
+        return;
+      }
 
       const trimmed = text.trim();
       if (!trimmed) {
@@ -2977,6 +3034,9 @@ export default function ChatView(props: ChatViewProps) {
 
     const sendCtx = composerRef.current?.getSendContext();
     if (!sendCtx) {
+      return;
+    }
+    if (warnThreadReadOnlyMutation("creating an implementation thread")) {
       return;
     }
     const {
@@ -3194,18 +3254,6 @@ export default function ChatView(props: ChatViewProps) {
     return <NoActiveThreadState />;
   }
 
-  const sessionOwnership = activeThread.session?.ownership ?? {
-    owner: "web",
-    tuiResumeCommand: null,
-  };
-  const isEveryCodeThread =
-    activeThread.modelSelection.provider === "everyCode" ||
-    activeThread.session?.provider === "everyCode";
-  const isEveryCodeTuiOwned = isEveryCodeThread && sessionOwnership.owner === "tui";
-  const threadReadOnlyReason = isEveryCodeTuiOwned
-    ? "Every Code is currently owned by the TUI. Take over in web to edit here."
-    : null;
-
   const handoffToTuiCommand = sessionOwnership.tuiResumeCommand;
   const onCopyTuiResumeCommand = useCallback(() => {
     if (!handoffToTuiCommand) {
@@ -3217,17 +3265,29 @@ export default function ChatView(props: ChatViewProps) {
   const onHandoffSession = useCallback(
     async (target: "web" | "tui") => {
       const api = readEnvironmentApi(environmentId);
-      if (!api || !activeThread || !isEveryCodeThread) {
+      if (!api || !activeThread) {
+        return;
+      }
+      if (target === "tui" && !isEveryCodeThread) {
         return;
       }
 
-      await api.orchestration.dispatchCommand({
-        type: "thread.session.handoff",
-        commandId: newCommandId(),
-        threadId: activeThread.id,
-        target,
-        createdAt: new Date().toISOString(),
-      });
+      try {
+        await api.orchestration.dispatchCommand({
+          type: "thread.session.handoff",
+          commandId: newCommandId(),
+          threadId: activeThread.id,
+          target,
+          createdAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        toastManager.add({
+          type: "warning",
+          title: target === "tui" ? "Could not hand off to TUI" : "Could not take over in web",
+          description: error instanceof Error ? error.message : "An error occurred.",
+        });
+        return;
+      }
 
       if (target === "tui") {
         if (handoffToTuiCommand) {
@@ -3235,7 +3295,7 @@ export default function ChatView(props: ChatViewProps) {
         } else {
           toastManager.add({
             type: "success",
-            title: "Handed off to TUI",
+            title: "TUI handoff requested",
           });
         }
         return;
@@ -3243,7 +3303,7 @@ export default function ChatView(props: ChatViewProps) {
 
       toastManager.add({
         type: "success",
-        title: "Taken over in web",
+        title: "Web takeover requested",
       });
     },
     [activeThread, copyToClipboard, environmentId, handoffToTuiCommand, isEveryCodeThread],
@@ -3283,6 +3343,7 @@ export default function ChatView(props: ChatViewProps) {
           terminalToggleShortcutLabel={terminalToggleShortcutLabel}
           diffToggleShortcutLabel={diffPanelShortcutLabel}
           gitCwd={gitCwd}
+          readOnlyReason={threadReadOnlyReason}
           diffOpen={diffOpen}
           onRunProjectScript={runProjectScript}
           onAddProjectScript={saveProjectScript}
@@ -3299,11 +3360,11 @@ export default function ChatView(props: ChatViewProps) {
         error={activeThread.error}
         onDismiss={() => setThreadError(activeThread.id, null)}
       />
-      {isEveryCodeThread && (isEveryCodeTuiOwned || handoffToTuiCommand) ? (
+      {isTuiOwnedThread || handoffToTuiCommand ? (
         <div className="border-b border-border/70 bg-muted/20 px-3 py-2 sm:px-5">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 text-sm text-muted-foreground">
-              {isEveryCodeTuiOwned
+              {isTuiOwnedThread
                 ? "Owned by TUI. This thread stays read-only here until you take it back in web."
                 : "Ready to continue in TUI when you want to hand this thread off."}
             </div>
@@ -3313,11 +3374,11 @@ export default function ChatView(props: ChatViewProps) {
                   Copy TUI Command
                 </Button>
               ) : null}
-              {isEveryCodeTuiOwned ? (
+              {isTuiOwnedThread ? (
                 <Button size="sm" onClick={() => void onHandoffSession("web")}>
                   Take Over in Web
                 </Button>
-              ) : handoffToTuiCommand ? (
+              ) : handoffToTuiCommand && isEveryCodeThread ? (
                 <Button variant="outline" size="sm" onClick={() => void onHandoffSession("tui")}>
                   Continue in TUI
                 </Button>
@@ -3350,6 +3411,7 @@ export default function ChatView(props: ChatViewProps) {
               revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
               onRevertUserMessage={onRevertUserMessage}
               isRevertingCheckpoint={isRevertingCheckpoint}
+              isReadOnly={threadReadOnlyReason !== null}
               providerSupportsRollback={providerSupportsRollback}
               onImageExpand={onExpandTimelineImage}
               markdownCwd={gitCwd ?? undefined}
@@ -3458,7 +3520,7 @@ export default function ChatView(props: ChatViewProps) {
                     onActiveThreadBranchOverrideChange: setPendingServerThreadBranch,
                   }
                 : {})}
-              envLocked={envLocked}
+              envLocked={envLocked || threadReadOnlyReason !== null}
               onComposerFocusRequest={scheduleComposerFocus}
               {...(canCheckoutPullRequestIntoThread
                 ? { onCheckoutPullRequestRequest: openPullRequestDialog }

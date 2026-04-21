@@ -184,14 +184,17 @@ async function mountTerminalViewport(props: {
   );
 
   return {
-    rerender: async (nextProps: { threadRef: ReturnType<typeof scopeThreadRef> }) => {
+    rerender: async (nextProps: {
+      threadRef: ReturnType<typeof scopeThreadRef>;
+      readOnly?: boolean;
+    }) => {
       await screen.rerender(
         <TerminalViewport
           threadRef={nextProps.threadRef}
           threadId={THREAD_ID}
           terminalId="default"
           terminalLabel="Terminal"
-          readOnly={props.readOnly ?? false}
+          readOnly={nextProps.readOnly ?? props.readOnly ?? false}
           cwd="/repo/project"
           onSessionExited={() => undefined}
           onAddTerminalContext={() => undefined}
@@ -232,6 +235,41 @@ describe("TerminalViewport", () => {
       await vi.waitFor(() => {
         expect(terminalConstructorSpy).not.toHaveBeenCalled();
       });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("recreates the terminal when read-only mode changes", async () => {
+    const environment = createEnvironmentApi();
+    environmentApiById.set("environment-a", environment);
+
+    const mounted = await mountTerminalViewport({
+      threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+      readOnly: false,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(1);
+        expect(terminalConstructorSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await mounted.rerender({
+        threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+        readOnly: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(2);
+        expect(terminalConstructorSpy).toHaveBeenCalledTimes(2);
+        expect(terminalDisposeSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(terminalConstructorSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          disableStdin: true,
+        }),
+      );
     } finally {
       await mounted.cleanup();
     }

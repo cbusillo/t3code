@@ -160,6 +160,34 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         });
 
         assert.equal(env.HOST, "0.0.0.0");
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://localhost:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://localhost:13773");
+        assert.equal(env.VITE_WS_URL, "ws://localhost:13773");
+      }),
+    );
+
+    it.effect("uses an inherited non-wildcard HOST override for browser-facing urls", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: {
+            HOST: "192.168.1.25",
+          },
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.HOST, "192.168.1.25");
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://192.168.1.25:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://192.168.1.25:13773");
+        assert.equal(env.VITE_WS_URL, "ws://192.168.1.25:13773");
       }),
     );
 
@@ -180,6 +208,116 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         });
 
         assert.equal(env.T3CODE_HOME, resolve("/tmp/my-t3"));
+      }),
+    );
+
+    it.effect("uses an explicit non-wildcard host for the browser-facing dev url", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev:web",
+          baseEnv: {},
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: "192.168.1.25",
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://192.168.1.25:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://192.168.1.25:13773");
+        assert.equal(env.VITE_WS_URL, "ws://192.168.1.25:13773");
+      }),
+    );
+
+    it.effect("formats explicit IPv6 hosts as valid browser-facing origins", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev:web",
+          baseEnv: {},
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: "::1",
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://[::1]:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://[::1]:13773");
+        assert.equal(env.VITE_WS_URL, "ws://[::1]:13773");
+      }),
+    );
+
+    it.effect("normalizes colon-bearing host overrides before building browser origins", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev:web",
+          baseEnv: {},
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: "example.com:1234",
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://example.com:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://example.com:13773");
+        assert.equal(env.VITE_WS_URL, "ws://example.com:13773");
+      }),
+    );
+
+    it.effect("falls back to localhost when a colon-bearing host override cannot be parsed", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev:web",
+          baseEnv: {},
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: "example.com:abc",
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://localhost:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://localhost:13773");
+        assert.equal(env.VITE_WS_URL, "ws://localhost:13773");
+      }),
+    );
+
+    it.effect("treats wildcard hosts with an accidental port suffix as localhost", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev:web",
+          baseEnv: {},
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          noBrowser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: "0.0.0.0:3000",
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://localhost:5733");
+        assert.equal(env.VITE_HTTP_URL, "http://localhost:13773");
+        assert.equal(env.VITE_WS_URL, "ws://localhost:13773");
       }),
     );
 

@@ -11,13 +11,14 @@ import {
   useOptimistic,
   useRef,
   useState,
-  useTransition,
 } from "react";
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { readEnvironmentApi } from "../environmentApi";
+import { useSavedEnvironmentRuntimeStore } from "../environments/runtime";
 import { gitBranchSearchInfiniteQueryOptions, gitQueryKeys } from "../lib/gitReactQuery";
 import { useGitStatus } from "../lib/gitStatusState";
+import { isTuiOwnedSession } from "../lib/threadOwnership";
 import { newCommandId } from "../lib/utils";
 import { parsePullRequestReference } from "../pullRequestReference";
 import { useStore } from "../store";
@@ -54,6 +55,10 @@ interface BranchToolbarBranchSelectorProps {
   onActiveThreadBranchOverrideChange?: (branch: string | null) => void;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest?: () => void;
+}
+
+interface SetThreadBranchOptions {
+  readonly didMutateCurrentWorkspace?: boolean;
 }
 
 function toBranchActionErrorMessage(error: unknown): string {
@@ -112,6 +117,9 @@ export function BranchToolbarBranchSelector({
     [activeProjectRef],
   );
   const activeProject = useStore(activeProjectSelector);
+  const environmentConnectionState = useSavedEnvironmentRuntimeStore(
+    (state) => state.byId[environmentId]?.connectionState ?? null,
+  );
 
   const activeThreadId = serverThread?.id ?? (draftThread ? threadId : undefined);
   const activeThreadBranch =
@@ -134,33 +142,79 @@ export function BranchToolbarBranchSelector({
   // Thread branch mutation (colocated — only this component calls it)
   // ---------------------------------------------------------------------------
   const setThreadBranch = useCallback(
-    (branch: string | null, worktreePath: string | null) => {
-      if (!activeThreadId || !activeProject) return;
+    async (
+      branch: string | null,
+      worktreePath: string | null,
+      options?: SetThreadBranchOptions,
+    ): Promise<boolean> => {
+      if (!activeThreadId || !activeProject) return false;
+      const didMutateCurrentWorkspace = options?.didMutateCurrentWorkspace === true;
       const api = readEnvironmentApi(environmentId);
+      if (isTuiOwnedSession(serverSession)) {
+        toastManager.add({
+          type: "warning",
+          title: "Take over in web before changing branches.",
+        });
+        return false;
+      }
+
       if (serverSession && worktreePath !== activeWorktreePath && api) {
-        void api.orchestration
-          .dispatchCommand({
+        try {
+          await api.orchestration.dispatchCommand({
             type: "thread.session.stop",
             commandId: newCommandId(),
             threadId: activeThreadId,
             createdAt: new Date().toISOString(),
-          })
-          .catch(() => undefined);
+          });
+        } catch (error) {
+          toastManager.add({
+            type: "warning",
+            title: didMutateCurrentWorkspace
+              ? "The branch changed locally, but T3 could not stop the current session."
+              : "Stopping the session failed. The branch change was canceled.",
+            description:
+              error instanceof Error
+                ? error.message
+                : didMutateCurrentWorkspace
+                  ? "Retry after taking over in web."
+                  : "Unable to stop the session.",
+          });
+          return false;
+        }
       }
+
       if (api && hasServerThread) {
-        void api.orchestration.dispatchCommand({
-          type: "thread.meta.update",
-          commandId: newCommandId(),
-          threadId: activeThreadId,
-          branch,
-          worktreePath,
-        });
+        try {
+          await api.orchestration.dispatchCommand({
+            type: "thread.meta.update",
+            commandId: newCommandId(),
+            threadId: activeThreadId,
+            branch,
+            worktreePath,
+          });
+        } catch (error) {
+          toastManager.add({
+            type: "warning",
+            title: didMutateCurrentWorkspace
+              ? "The branch changed locally, but T3 could not save the thread state."
+              : "Take over in web before changing branches.",
+            description:
+              error instanceof Error
+                ? error.message
+                : didMutateCurrentWorkspace
+                  ? "Retry after taking over in web."
+                  : "Unable to update the thread branch.",
+          });
+          return false;
+        }
       }
+
       if (hasServerThread) {
         onActiveThreadBranchOverrideChange?.(branch);
         setThreadBranchAction(threadRef, branch, worktreePath);
-        return;
+        return true;
       }
+
       const nextDraftEnvMode = resolveDraftEnvModeAfterBranchChange({
         nextWorktreePath: worktreePath,
         currentWorktreePath: activeWorktreePath,
@@ -172,6 +226,7 @@ export function BranchToolbarBranchSelector({
         envMode: nextDraftEnvMode,
         projectRef: scopeProjectRef(environmentId, activeProject.id),
       });
+      return true;
     },
     [
       activeThreadId,
@@ -186,6 +241,77 @@ export function BranchToolbarBranchSelector({
       threadRef,
       environmentId,
       effectiveEnvMode,
+    ],
+  );
+
+  const [pendingObservedBranchSyncKey, setPendingObservedBranchSyncKey] = useState<string | null>(
+    null,
+  );
+
+  const syncObservedThreadBranch = useCallback(
+    (branch: string, worktreePath: string | null) => {
+      if (!activeThreadId || !activeProject) {
+        return;
+      }
+
+      if (hasServerThread) {
+        const api = readEnvironmentApi(environmentId);
+        if (!api) {
+          return;
+        }
+        const syncKey = `${branch}::${worktreePath ?? ""}`;
+        if (pendingObservedBranchSyncKey === syncKey) {
+          return;
+        }
+        setPendingObservedBranchSyncKey(syncKey);
+        void api.orchestration
+          .dispatchCommand({
+            type: "thread.branch.observed",
+            commandId: newCommandId(),
+            threadId: activeThreadId,
+            branch,
+            worktreePath,
+          })
+          .catch((error) => {
+            toastManager.add({
+              type: "warning",
+              title: "Observed branch state was not saved.",
+              description:
+                error instanceof Error
+                  ? error.message
+                  : "The branch changed locally, but T3 could not persist it yet.",
+            });
+          })
+          .finally(() => {
+            setPendingObservedBranchSyncKey((current) => (current === syncKey ? null : current));
+          });
+        return;
+      }
+
+      const nextDraftEnvMode = resolveDraftEnvModeAfterBranchChange({
+        nextWorktreePath: worktreePath,
+        currentWorktreePath: activeWorktreePath,
+        effectiveEnvMode,
+      });
+      setDraftThreadContext(draftId ?? threadRef, {
+        branch,
+        worktreePath,
+        envMode: nextDraftEnvMode,
+        projectRef: scopeProjectRef(environmentId, activeProject.id),
+      });
+    },
+    [
+      activeProject,
+      activeThreadId,
+      activeWorktreePath,
+      draftId,
+      effectiveEnvMode,
+      environmentId,
+      hasServerThread,
+      pendingObservedBranchSyncKey,
+      setDraftThreadContext,
+      setPendingObservedBranchSyncKey,
+      threadRef,
     ],
   );
 
@@ -282,7 +408,7 @@ export function BranchToolbarBranchSelector({
     canonicalActiveBranch,
     (_currentBranch: string | null, optimisticBranch: string | null) => optimisticBranch,
   );
-  const [isBranchActionPending, startBranchActionTransition] = useTransition();
+  const [isBranchActionPending, setIsBranchActionPending] = useState(false);
   const shouldVirtualizeBranchList = filteredBranchPickerItems.length > 40;
   const totalBranchCount = branchesSearchData?.pages[0]?.totalCount ?? 0;
   const branchStatusText = isBranchesSearchPending
@@ -297,12 +423,19 @@ export function BranchToolbarBranchSelector({
   // Branch actions
   // ---------------------------------------------------------------------------
   const runBranchAction = (action: () => Promise<void>) => {
-    startBranchActionTransition(async () => {
-      await action().catch(() => undefined);
-      await queryClient
-        .invalidateQueries({ queryKey: gitQueryKeys.branches(environmentId, branchCwd) })
-        .catch(() => undefined);
-    });
+    if (isBranchActionPending) {
+      return;
+    }
+
+    setIsBranchActionPending(true);
+    void action()
+      .catch(() => undefined)
+      .finally(async () => {
+        await queryClient
+          .invalidateQueries({ queryKey: gitQueryKeys.branches(environmentId, branchCwd) })
+          .catch(() => undefined);
+        setIsBranchActionPending(false);
+      });
   };
 
   const selectBranch = (branch: GitBranch) => {
@@ -310,9 +443,11 @@ export function BranchToolbarBranchSelector({
     if (!api || !branchCwd || !activeProjectCwd || isBranchActionPending) return;
 
     if (isSelectingWorktreeBase) {
-      setThreadBranch(branch.name, null);
       setIsBranchMenuOpen(false);
       onComposerFocusRequest?.();
+      runBranchAction(async () => {
+        await setThreadBranch(branch.name, null);
+      });
       return;
     }
 
@@ -323,9 +458,11 @@ export function BranchToolbarBranchSelector({
     });
 
     if (selectionTarget.reuseExistingWorktree) {
-      setThreadBranch(branch.name, selectionTarget.nextWorktreePath);
       setIsBranchMenuOpen(false);
       onComposerFocusRequest?.();
+      runBranchAction(async () => {
+        await setThreadBranch(branch.name, selectionTarget.nextWorktreePath);
+      });
       return;
     }
 
@@ -344,11 +481,19 @@ export function BranchToolbarBranchSelector({
           cwd: selectionTarget.checkoutCwd,
           branch: branch.name,
         });
+        const didMutateCurrentWorkspace = selectionTarget.checkoutCwd === branchCwd;
         const nextBranchName = branch.isRemote
           ? (checkoutResult.branch ?? selectedBranchName)
           : selectedBranchName;
         setOptimisticBranch(nextBranchName);
-        setThreadBranch(nextBranchName, selectionTarget.nextWorktreePath);
+        const branchUpdateApplied = await setThreadBranch(
+          nextBranchName,
+          selectionTarget.nextWorktreePath,
+          { didMutateCurrentWorkspace },
+        );
+        if (!branchUpdateApplied && !didMutateCurrentWorkspace) {
+          setOptimisticBranch(previousBranch);
+        }
       } catch (error) {
         setOptimisticBranch(previousBranch);
         toastManager.add({
@@ -377,8 +522,16 @@ export function BranchToolbarBranchSelector({
           branch: name,
           checkout: true,
         });
+        const didMutateCurrentWorkspace = true;
         setOptimisticBranch(createBranchResult.branch);
-        setThreadBranch(createBranchResult.branch, activeWorktreePath);
+        const branchUpdateApplied = await setThreadBranch(
+          createBranchResult.branch,
+          activeWorktreePath,
+          { didMutateCurrentWorkspace },
+        );
+        if (!branchUpdateApplied && !didMutateCurrentWorkspace) {
+          setOptimisticBranch(previousBranch);
+        }
       } catch (error) {
         setOptimisticBranch(previousBranch);
         toastManager.add({
@@ -394,13 +547,22 @@ export function BranchToolbarBranchSelector({
     if (
       effectiveEnvMode !== "worktree" ||
       activeWorktreePath ||
-      activeThreadBranch ||
-      !currentGitBranch
+      !currentGitBranch ||
+      activeThreadBranch === currentGitBranch ||
+      pendingObservedBranchSyncKey === `${currentGitBranch}::`
     ) {
       return;
     }
-    setThreadBranch(currentGitBranch, null);
-  }, [activeThreadBranch, activeWorktreePath, currentGitBranch, effectiveEnvMode, setThreadBranch]);
+    syncObservedThreadBranch(currentGitBranch, null);
+  }, [
+    activeThreadBranch,
+    activeWorktreePath,
+    currentGitBranch,
+    environmentConnectionState,
+    effectiveEnvMode,
+    pendingObservedBranchSyncKey,
+    syncObservedThreadBranch,
+  ]);
 
   // ---------------------------------------------------------------------------
   // Combobox / list plumbing
@@ -574,7 +736,9 @@ export function BranchToolbarBranchSelector({
       <ComboboxTrigger
         render={<Button variant="ghost" size="xs" />}
         className="text-muted-foreground/70 hover:text-foreground/80"
-        disabled={(isBranchesSearchPending && branches.length === 0) || isBranchActionPending}
+        disabled={
+          envLocked || (isBranchesSearchPending && branches.length === 0) || isBranchActionPending
+        }
       >
         <span className="max-w-[240px] truncate">{triggerLabel}</span>
         <ChevronDownIcon />

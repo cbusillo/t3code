@@ -22,9 +22,15 @@ import { GitStatusBroadcaster } from "../../git/Services/GitStatusBroadcaster.ts
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
 import { ProviderAdapterRequestError, ProviderServiceError } from "../../provider/Errors.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
+import { EveryCodeAdapter } from "../../provider/Services/EveryCodeAdapter.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
-import { buildSessionOwnership } from "../../provider/sessionOwnership.ts";
+import {
+  buildSessionOwnership,
+  readEveryCodeConversationIdFromResumeCommand,
+  resolveSessionOwnership,
+} from "../../provider/sessionOwnership.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
+import { createOrchestrationThreadSessionFromProviderSession } from "../threadSession.ts";
 import {
   ProviderCommandReactor,
   type ProviderCommandReactorShape,
@@ -50,24 +56,6 @@ function toNonEmptyProviderInput(value: string | undefined): string | undefined 
   return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
-function mapProviderSessionStatusToOrchestrationStatus(
-  status: "connecting" | "ready" | "running" | "error" | "closed",
-): OrchestrationSession["status"] {
-  switch (status) {
-    case "connecting":
-      return "starting";
-    case "running":
-      return "running";
-    case "error":
-      return "error";
-    case "closed":
-      return "stopped";
-    case "ready":
-    default:
-      return "ready";
-  }
-}
-
 const turnStartKeyForEvent = (event: ProviderIntentEvent): string =>
   event.commandId !== null ? `command:${event.commandId}` : `event:${event.eventId}`;
 
@@ -78,20 +66,37 @@ const HANDLED_TURN_START_KEY_MAX = 10_000;
 const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
 const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 const DEFAULT_THREAD_TITLE = "New thread";
-const DEFAULT_SESSION_OWNERSHIP = { owner: "web", tuiResumeCommand: null } as const;
-
 function toProviderKindOrNull(value: string | null | undefined): ProviderKind | null {
   return Schema.is(ProviderKind)(value) ? value : null;
 }
 
-function resolveSessionOwnership(session: OrchestrationSession | null | undefined) {
-  return session?.ownership ?? DEFAULT_SESSION_OWNERSHIP;
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asTrimmedString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function readEveryCodeConversationIdFromResumeCursor(resumeCursor: unknown): string | null {
+  const cursor = asRecord(resumeCursor);
+  return asTrimmedString(cursor?.conversationId);
+}
+
+function resolveThreadSessionOwnership(session: OrchestrationSession | null | undefined) {
+  return resolveSessionOwnership(session?.ownership);
 }
 
 function handoffBlockedDetail(owner: OrchestrationSessionOwner) {
   return owner === "tui"
     ? "This Every Code thread is currently owned by the TUI. Take over in web before sending another turn."
     : "This Every Code thread is currently owned by the web app. Continue it from the app or hand it off to the TUI first.";
+}
+
+function isTuiOwnershipTurnStartFailure(detail: string): boolean {
+  return detail.toLowerCase().includes("currently owned by the tui");
 }
 
 function canReplaceThreadTitle(currentTitle: string, titleSeed?: string): boolean {
@@ -163,6 +168,7 @@ function buildGeneratedWorktreeBranchName(raw: string): string {
 const make = Effect.gen(function* () {
   const orchestrationEngine = yield* OrchestrationEngineService;
   const providerService = yield* ProviderService;
+  const everyCodeAdapter = yield* EveryCodeAdapter;
   const git = yield* GitCore;
   const gitStatusBroadcaster = yield* GitStatusBroadcaster;
   const textGeneration = yield* TextGeneration;
@@ -252,7 +258,7 @@ const make = Effect.gen(function* () {
         status: "error",
         providerName: provider,
         runtimeMode,
-        ownership: resolveSessionOwnership(thread?.session),
+        ownership: resolveThreadSessionOwnership(thread?.session),
         activeTurnId: null,
         lastError: input.detail,
         updatedAt: input.createdAt,
@@ -283,7 +289,7 @@ const make = Effect.gen(function* () {
     if (!thread) {
       return yield* Effect.die(new Error(`Thread '${threadId}' was not found in read model.`));
     }
-    if (resolveSessionOwnership(thread.session).owner === "tui") {
+    if (resolveThreadSessionOwnership(thread.session).owner === "tui") {
       return yield* new ProviderAdapterRequestError({
         provider: "everyCode",
         method: "thread.turn.start",
@@ -332,23 +338,12 @@ const make = Effect.gen(function* () {
     const bindSessionToThread = (session: ProviderSession) =>
       setThreadSession({
         threadId,
-        session: {
+        session: createOrchestrationThreadSessionFromProviderSession({
           threadId,
-          status: mapProviderSessionStatusToOrchestrationStatus(session.status),
-          providerName: session.provider,
+          session,
           runtimeMode: desiredRuntimeMode,
-          ownership: buildSessionOwnership({
-            owner: "web",
-            provider: session.provider,
-            ...(session.cwd ? { cwd: session.cwd } : {}),
-            ...(session.resumeCursor !== undefined ? { resumeCursor: session.resumeCursor } : {}),
-            ...(thread.session?.ownership ? { previous: thread.session.ownership } : {}),
-          }),
-          // Provider turn ids are not orchestration turn ids.
-          activeTurnId: null,
-          lastError: session.lastError ?? null,
-          updatedAt: session.updatedAt,
-        },
+          ...(thread.session?.ownership ? { previousOwnership: thread.session.ownership } : {}),
+        }),
         createdAt,
       });
 
@@ -600,33 +595,17 @@ const make = Effect.gen(function* () {
 
     const isFirstUserMessageTurn =
       thread.messages.filter((entry) => entry.role === "user").length === 1;
-    if (isFirstUserMessageTurn) {
-      const generationCwd =
-        resolveThreadWorkspaceCwd({
+    const generationCwd = isFirstUserMessageTurn
+      ? (resolveThreadWorkspaceCwd({
           thread,
           projects: (yield* orchestrationEngine.getReadModel()).projects,
-        }) ?? process.cwd();
-      const generationInput = {
-        messageText: message.text,
-        ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
-        ...(event.payload.titleSeed !== undefined ? { titleSeed: event.payload.titleSeed } : {}),
-      };
-
-      yield* maybeGenerateAndRenameWorktreeBranchForFirstTurn({
-        threadId: event.payload.threadId,
-        branch: thread.branch,
-        worktreePath: thread.worktreePath,
-        ...generationInput,
-      }).pipe(Effect.forkScoped);
-
-      if (canReplaceThreadTitle(thread.title, event.payload.titleSeed)) {
-        yield* maybeGenerateThreadTitleForFirstTurn({
-          threadId: event.payload.threadId,
-          cwd: generationCwd,
-          ...generationInput,
-        }).pipe(Effect.forkScoped);
-      }
-    }
+        }) ?? process.cwd())
+      : null;
+    const generationInput = {
+      messageText: message.text,
+      ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
+      ...(event.payload.titleSeed !== undefined ? { titleSeed: event.payload.titleSeed } : {}),
+    };
 
     yield* sendTurnForThread({
       threadId: event.payload.threadId,
@@ -638,6 +617,28 @@ const make = Effect.gen(function* () {
       interactionMode: event.payload.interactionMode,
       createdAt: event.payload.createdAt,
     }).pipe(
+      Effect.tap(() =>
+        Effect.gen(function* () {
+          if (!isFirstUserMessageTurn) {
+            return;
+          }
+
+          yield* maybeGenerateAndRenameWorktreeBranchForFirstTurn({
+            threadId: event.payload.threadId,
+            branch: thread.branch,
+            worktreePath: thread.worktreePath,
+            ...generationInput,
+          }).pipe(Effect.forkScoped);
+
+          if (generationCwd && canReplaceThreadTitle(thread.title, event.payload.titleSeed)) {
+            yield* maybeGenerateThreadTitleForFirstTurn({
+              threadId: event.payload.threadId,
+              cwd: generationCwd,
+              ...generationInput,
+            }).pipe(Effect.forkScoped);
+          }
+        }),
+      ),
       Effect.catchCause((cause) => {
         const detail = Cause.pretty(cause);
         return Effect.gen(function* () {
@@ -649,11 +650,13 @@ const make = Effect.gen(function* () {
             turnId: null,
             createdAt: event.payload.createdAt,
           });
-          yield* setThreadSessionError({
-            threadId: event.payload.threadId,
-            createdAt: event.payload.createdAt,
-            detail,
-          });
+          if (!isTuiOwnershipTurnStartFailure(detail)) {
+            yield* setThreadSessionError({
+              threadId: event.payload.threadId,
+              createdAt: event.payload.createdAt,
+              detail,
+            });
+          }
         });
       }),
     );
@@ -677,7 +680,7 @@ const make = Effect.gen(function* () {
         createdAt: event.payload.createdAt,
       });
     }
-    if (resolveSessionOwnership(thread.session).owner === "tui") {
+    if (resolveThreadSessionOwnership(thread.session).owner === "tui") {
       return yield* appendProviderFailureActivity({
         threadId: event.payload.threadId,
         kind: "provider.turn.interrupt.failed",
@@ -711,7 +714,7 @@ const make = Effect.gen(function* () {
         requestId: event.payload.requestId,
       });
     }
-    if (resolveSessionOwnership(thread.session).owner === "tui") {
+    if (resolveThreadSessionOwnership(thread.session).owner === "tui") {
       return yield* appendProviderFailureActivity({
         threadId: event.payload.threadId,
         kind: "provider.approval.respond.failed",
@@ -770,7 +773,7 @@ const make = Effect.gen(function* () {
           requestId: event.payload.requestId,
         });
       }
-      if (resolveSessionOwnership(thread.session).owner === "tui") {
+      if (resolveThreadSessionOwnership(thread.session).owner === "tui") {
         return yield* appendProviderFailureActivity({
           threadId: event.payload.threadId,
           kind: "provider.user-input.respond.failed",
@@ -826,7 +829,7 @@ const make = Effect.gen(function* () {
         status: "stopped",
         providerName: thread.session?.providerName ?? null,
         runtimeMode: thread.session?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-        ownership: resolveSessionOwnership(thread.session),
+        ownership: resolveThreadSessionOwnership(thread.session),
         activeTurnId: null,
         lastError: null,
         updatedAt: now,
@@ -842,48 +845,67 @@ const make = Effect.gen(function* () {
     if (!thread?.session) {
       return;
     }
-    if (resolveSessionOwnership(thread.session).owner === event.payload.target) {
+    if (resolveThreadSessionOwnership(thread.session).owner === event.payload.target) {
       return;
     }
 
     const activeSession = yield* resolveActiveSessionForThread(thread.id);
-    const provider = toProviderKindOrNull(
-      thread.session.providerName ?? thread.modelSelection.provider,
-    );
+    const provider =
+      activeSession?.provider === "everyCode"
+        ? "everyCode"
+        : toProviderKindOrNull(thread.session.providerName ?? thread.modelSelection.provider);
     const runtimeMode = thread.session.runtimeMode ?? thread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
     const updatedAt = event.payload.createdAt;
+    const handoffCwd =
+      activeSession?.cwd ??
+      resolveThreadWorkspaceCwd({
+        thread,
+        projects: (yield* orchestrationEngine.getReadModel()).projects,
+      });
 
-    if (event.payload.target === "tui" && activeSession) {
-      yield* providerService.stopSession({ threadId: thread.id }).pipe(Effect.ignore);
+    const conversationId =
+      readEveryCodeConversationIdFromResumeCursor(activeSession?.resumeCursor) ??
+      readEveryCodeConversationIdFromResumeCommand(thread.session.ownership?.tuiResumeCommand);
+
+    const nextOwnership = buildSessionOwnership({
+      owner: event.payload.target,
+      provider,
+      ...(handoffCwd ? { cwd: handoffCwd } : {}),
+      ...(activeSession?.resumeCursor !== undefined
+        ? { resumeCursor: activeSession.resumeCursor }
+        : conversationId !== null
+          ? { resumeCursor: { conversationId } }
+          : {}),
+      ...(thread.session.ownership ? { previous: thread.session.ownership } : {}),
+    });
+
+    if (activeSession) {
+      yield* providerService.stopSession({ threadId: thread.id });
     }
 
     yield* setThreadSession({
       threadId: thread.id,
       session: {
         threadId: thread.id,
-        status:
-          event.payload.target === "tui"
-            ? "stopped"
-            : activeSession
-              ? mapProviderSessionStatusToOrchestrationStatus(activeSession.status)
-              : "stopped",
+        status: "stopped",
         providerName: provider,
         runtimeMode,
-        ownership: buildSessionOwnership({
-          owner: event.payload.target,
-          provider,
-          ...(activeSession?.cwd ? { cwd: activeSession.cwd } : {}),
-          ...(activeSession?.resumeCursor !== undefined
-            ? { resumeCursor: activeSession.resumeCursor }
-            : {}),
-          ...(thread.session.ownership ? { previous: thread.session.ownership } : {}),
-        }),
+        ownership: nextOwnership,
         activeTurnId: null,
         lastError: null,
         updatedAt,
       },
       createdAt: updatedAt,
     });
+
+    if (provider === "everyCode" && conversationId !== null) {
+      yield* everyCodeAdapter.setThreadOwnership({
+        threadId: thread.id,
+        conversationId,
+        owner: event.payload.target,
+        ...(handoffCwd ? { cwd: handoffCwd } : {}),
+      });
+    }
   });
 
   const processDomainEvent = Effect.fn("processDomainEvent")(function* (

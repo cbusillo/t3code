@@ -73,6 +73,7 @@ interface TimelineRowSharedState {
   activeTurnId: TurnId | null | undefined;
   isWorking: boolean;
   isRevertingCheckpoint: boolean;
+  isReadOnly: boolean;
   providerSupportsRollback: boolean;
   completionSummary: string | null;
   timestampFormat: TimestampFormat;
@@ -107,6 +108,7 @@ interface MessagesTimelineProps {
   revertTurnCountByUserMessageId: Map<MessageId, number>;
   onRevertUserMessage: (messageId: MessageId) => void;
   isRevertingCheckpoint: boolean;
+  isReadOnly: boolean;
   providerSupportsRollback?: boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   activeThreadEnvironmentId: EnvironmentId;
@@ -136,6 +138,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   revertTurnCountByUserMessageId,
   onRevertUserMessage,
   isRevertingCheckpoint,
+  isReadOnly,
   providerSupportsRollback = true,
   onImageExpand,
   activeThreadEnvironmentId,
@@ -199,6 +202,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       activeTurnId: activeTurnId ?? null,
       isWorking,
       isRevertingCheckpoint,
+      isReadOnly,
       providerSupportsRollback,
       completionSummary,
       timestampFormat,
@@ -216,6 +220,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       activeTurnId,
       isWorking,
       isRevertingCheckpoint,
+      isReadOnly,
       providerSupportsRollback,
       completionSummary,
       timestampFormat,
@@ -363,7 +368,7 @@ function TimelineRowContent({ row }: { row: TimelineRow }) {
                         type="button"
                         size="xs"
                         variant="outline"
-                        disabled={ctx.isRevertingCheckpoint || ctx.isWorking}
+                        disabled={ctx.isReadOnly || ctx.isRevertingCheckpoint || ctx.isWorking}
                         onClick={() => ctx.onRevertUserMessage(row.message.id)}
                         title="Revert to this message"
                       >

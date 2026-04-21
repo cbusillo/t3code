@@ -90,6 +90,8 @@ interface ProjectScriptsControlProps {
   scripts: ProjectScript[];
   keybindings: ResolvedKeybindingsConfig;
   preferredScriptId?: string | null;
+  disabled?: boolean;
+  disabledReason?: string | null;
   onRunScript: (script: ProjectScript) => void;
   onAddScript: (input: NewProjectScriptInput) => Promise<void> | void;
   onUpdateScript: (scriptId: string, input: NewProjectScriptInput) => Promise<void> | void;
@@ -151,6 +153,8 @@ export default function ProjectScriptsControl({
   scripts,
   keybindings,
   preferredScriptId = null,
+  disabled = false,
+  disabledReason = null,
   onRunScript,
   onAddScript,
   onUpdateScript,
@@ -180,6 +184,9 @@ export default function ProjectScriptsControl({
     "data-highlighted:bg-transparent data-highlighted:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:hover:bg-accent data-highlighted:hover:text-accent-foreground data-highlighted:focus-visible:bg-accent data-highlighted:focus-visible:text-accent-foreground";
 
   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) {
+      return;
+    }
     if (event.key === "Tab") return;
     event.preventDefault();
     if (event.key === "Backspace" || event.key === "Delete") {
@@ -236,6 +243,9 @@ export default function ProjectScriptsControl({
   };
 
   const openAddDialog = () => {
+    if (disabled) {
+      return;
+    }
     setEditingScriptId(null);
     setName("");
     setCommand("");
@@ -248,6 +258,9 @@ export default function ProjectScriptsControl({
   };
 
   const openEditDialog = (script: ProjectScript) => {
+    if (disabled) {
+      return;
+    }
     setEditingScriptId(script.id);
     setName(script.name);
     setCommand(script.command);
@@ -260,11 +273,11 @@ export default function ProjectScriptsControl({
   };
 
   const confirmDeleteScript = useCallback(() => {
-    if (!editingScriptId) return;
+    if (!editingScriptId || disabled) return;
     setDeleteConfirmOpen(false);
     setDialogOpen(false);
     void onDeleteScript(editingScriptId);
-  }, [editingScriptId, onDeleteScript]);
+  }, [disabled, editingScriptId, onDeleteScript]);
 
   return (
     <>
@@ -273,8 +286,9 @@ export default function ProjectScriptsControl({
           <Button
             size="xs"
             variant="outline"
+            disabled={disabled}
             onClick={() => onRunScript(primaryScript)}
-            title={`Run ${primaryScript.name}`}
+            title={disabledReason ?? `Run ${primaryScript.name}`}
           >
             <ScriptIcon icon={primaryScript.icon} />
             <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
@@ -285,6 +299,7 @@ export default function ProjectScriptsControl({
           <Menu highlightItemOnHover={false}>
             <MenuTrigger
               render={<Button size="icon-xs" variant="outline" aria-label="Script actions" />}
+              disabled={disabled}
             >
               <ChevronDownIcon className="size-4" />
             </MenuTrigger>
@@ -298,6 +313,7 @@ export default function ProjectScriptsControl({
                   <MenuItem
                     key={script.id}
                     className={`group ${dropdownItemClassName}`}
+                    disabled={disabled}
                     onClick={() => onRunScript(script)}
                   >
                     <ScriptIcon icon={script.icon} className="size-4" />
@@ -314,6 +330,7 @@ export default function ProjectScriptsControl({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
+                        disabled={disabled}
                         className="absolute right-0 top-1/2 size-6 -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto"
                         aria-label={`Edit ${script.name}`}
                         onPointerDown={(event) => {
@@ -332,7 +349,11 @@ export default function ProjectScriptsControl({
                   </MenuItem>
                 );
               })}
-              <MenuItem className={dropdownItemClassName} onClick={openAddDialog}>
+              <MenuItem
+                className={dropdownItemClassName}
+                disabled={disabled}
+                onClick={openAddDialog}
+              >
                 <PlusIcon className="size-4" />
                 Add action
               </MenuItem>
@@ -340,7 +361,13 @@ export default function ProjectScriptsControl({
           </Menu>
         </Group>
       ) : (
-        <Button size="xs" variant="outline" onClick={openAddDialog} title="Add action">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={disabled}
+          onClick={openAddDialog}
+          title={disabledReason ?? "Add action"}
+        >
           <PlusIcon className="size-3.5" />
           <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
             Add action
@@ -385,6 +412,7 @@ export default function ProjectScriptsControl({
                         <Button
                           type="button"
                           variant="outline"
+                          disabled={disabled}
                           className="size-9 shrink-0 hover:bg-popover active:bg-popover data-pressed:bg-popover data-pressed:shadow-xs/5 data-pressed:before:shadow-[0_1px_--theme(--color-black/4%)] dark:data-pressed:before:shadow-[0_-1px_--theme(--color-white/6%)]"
                           aria-label="Choose icon"
                         />
@@ -400,6 +428,7 @@ export default function ProjectScriptsControl({
                             <button
                               key={entry.id}
                               type="button"
+                              disabled={disabled}
                               className={`relative flex flex-col items-center gap-2 rounded-md border px-2 py-2 text-xs ${
                                 isSelected
                                   ? "border-primary/70 bg-primary/10"
@@ -421,6 +450,7 @@ export default function ProjectScriptsControl({
                   <Input
                     id="script-name"
                     autoFocus
+                    disabled={disabled}
                     placeholder="Test"
                     value={name}
                     onChange={(event) => setName(event.target.value)}
@@ -431,6 +461,7 @@ export default function ProjectScriptsControl({
                 <Label htmlFor="script-keybinding">Keybinding</Label>
                 <Input
                   id="script-keybinding"
+                  disabled={disabled}
                   placeholder="Press shortcut"
                   value={keybinding}
                   readOnly
@@ -444,6 +475,7 @@ export default function ProjectScriptsControl({
                 <Label htmlFor="script-command">Command</Label>
                 <Textarea
                   id="script-command"
+                  disabled={disabled}
                   placeholder="bun test"
                   value={command}
                   onChange={(event) => setCommand(event.target.value)}
@@ -452,6 +484,7 @@ export default function ProjectScriptsControl({
               <label className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm">
                 <span>Run automatically on worktree creation</span>
                 <Switch
+                  disabled={disabled}
                   checked={runOnWorktreeCreate}
                   onCheckedChange={(checked) => setRunOnWorktreeCreate(Boolean(checked))}
                 />
@@ -465,6 +498,7 @@ export default function ProjectScriptsControl({
                 type="button"
                 variant="destructive-outline"
                 className="mr-auto"
+                disabled={disabled}
                 onClick={() => setDeleteConfirmOpen(true)}
               >
                 Delete
@@ -479,7 +513,7 @@ export default function ProjectScriptsControl({
             >
               Cancel
             </Button>
-            <Button form={addScriptFormId} type="submit">
+            <Button form={addScriptFormId} type="submit" disabled={disabled}>
               {isEditing ? "Save changes" : "Save action"}
             </Button>
           </DialogFooter>
@@ -494,7 +528,7 @@ export default function ProjectScriptsControl({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
-            <Button variant="destructive" onClick={confirmDeleteScript}>
+            <Button variant="destructive" disabled={disabled} onClick={confirmDeleteScript}>
               Delete action
             </Button>
           </AlertDialogFooter>
