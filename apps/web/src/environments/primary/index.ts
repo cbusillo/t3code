@@ -32,4 +32,9 @@ export {
   __resetServerAuthBootstrapForTests,
 } from "./auth";
 
+export {
+  fetchPrimaryEnvironmentTuiSessions,
+  takeOverPrimaryEnvironmentTuiSession,
+} from "./tuiSessions";
+
 export { resolvePrimaryEnvironmentHttpUrl, isLoopbackHostname } from "./target";

@@ -34,6 +34,34 @@ export class ProjectSearchEntriesError extends Schema.TaggedErrorClass<ProjectSe
   },
 ) {}
 
+export const ProjectBrowseDirectoriesInput = Schema.Struct({
+  cwd: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectBrowseDirectoriesInput = typeof ProjectBrowseDirectoriesInput.Type;
+
+export const ProjectBrowseDirectoriesEntry = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  cwd: TrimmedNonEmptyString,
+});
+export type ProjectBrowseDirectoriesEntry = typeof ProjectBrowseDirectoriesEntry.Type;
+
+export const ProjectBrowseDirectoriesResult = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  homeCwd: TrimmedNonEmptyString,
+  parentCwd: Schema.optional(TrimmedNonEmptyString),
+  entries: Schema.Array(ProjectBrowseDirectoriesEntry),
+  truncated: Schema.Boolean,
+});
+export type ProjectBrowseDirectoriesResult = typeof ProjectBrowseDirectoriesResult.Type;
+
+export class ProjectBrowseDirectoriesError extends Schema.TaggedErrorClass<ProjectBrowseDirectoriesError>()(
+  "ProjectBrowseDirectoriesError",
+  {
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect),
+  },
+) {}
+
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),

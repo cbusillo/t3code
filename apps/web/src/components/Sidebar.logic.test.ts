@@ -11,6 +11,7 @@ import {
   hasUnseenCompletion,
   isContextMenuPointerDown,
   orderItemsByPreferredIds,
+  resolveProjectThreadPanelState,
   resolveProjectStatusIndicator,
   resolveSidebarNewThreadSeedContext,
   resolveSidebarNewThreadEnvMode,
@@ -29,6 +30,10 @@ import {
 } from "../types";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
+
+function getThreadKey(thread: Thread): string {
+  return `${thread.environmentId}:${thread.id}`;
+}
 
 function makeLatestTurn(overrides?: {
   completedAt?: string | null;
@@ -687,6 +692,74 @@ describe("getVisibleThreadsForProject", () => {
       threads.map((thread) => thread.id),
     );
     expect(result.hiddenThreads).toEqual([]);
+  });
+});
+
+describe("resolveProjectThreadPanelState", () => {
+  it("hides archived-only projects even when the active route thread is archived", () => {
+    const archivedThread = makeThread({
+      id: ThreadId.make("thread-archived-active"),
+      archivedAt: "2026-03-09T10:10:00.000Z",
+    });
+
+    const result = resolveProjectThreadPanelState({
+      visibleProjectThreads: [],
+      archivedProjectThreads: [archivedThread],
+      activeRouteThreadKey: getThreadKey(archivedThread),
+      projectExpanded: true,
+      isThreadListExpanded: false,
+      threadPreviewLimit: 6,
+      getThreadKey,
+    });
+
+    expect(result.renderedThreads).toEqual([]);
+    expect(result.showEmptyThreadState).toBe(true);
+    expect(result.emptyThreadStateLabel).toBe("All threads archived");
+  });
+
+  it("reports archived-only projects when there is no active archived thread to pin", () => {
+    const archivedThread = makeThread({
+      id: ThreadId.make("thread-archived"),
+      archivedAt: "2026-03-09T10:10:00.000Z",
+    });
+
+    const result = resolveProjectThreadPanelState({
+      visibleProjectThreads: [],
+      archivedProjectThreads: [archivedThread],
+      activeRouteThreadKey: null,
+      projectExpanded: true,
+      isThreadListExpanded: false,
+      threadPreviewLimit: 6,
+      getThreadKey,
+    });
+
+    expect(result.renderedThreads).toEqual([]);
+    expect(result.showEmptyThreadState).toBe(true);
+    expect(result.emptyThreadStateLabel).toBe("All threads archived");
+  });
+
+  it("does not reinsert the active archived thread into projects that still have live threads", () => {
+    const liveThread = makeThread({
+      id: ThreadId.make("thread-live"),
+    });
+    const archivedThread = makeThread({
+      id: ThreadId.make("thread-archived-active"),
+      archivedAt: "2026-03-09T10:10:00.000Z",
+    });
+
+    const result = resolveProjectThreadPanelState({
+      visibleProjectThreads: [liveThread],
+      archivedProjectThreads: [archivedThread],
+      activeRouteThreadKey: getThreadKey(archivedThread),
+      projectExpanded: true,
+      isThreadListExpanded: false,
+      threadPreviewLimit: 6,
+      getThreadKey,
+    });
+
+    expect(result.renderedThreads).toEqual([liveThread]);
+    expect(result.showEmptyThreadState).toBe(false);
+    expect(result.emptyThreadStateLabel).toBe("No threads yet");
   });
 });
 

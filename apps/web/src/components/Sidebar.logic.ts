@@ -259,6 +259,61 @@ export function getSidebarThreadIdsToPrewarm<TThreadId>(
   return visibleThreadIds.slice(0, Math.max(0, limit));
 }
 
+export function resolveProjectThreadPanelState<TThread>(input: {
+  visibleProjectThreads: readonly TThread[];
+  archivedProjectThreads: readonly TThread[];
+  activeRouteThreadKey: string | null;
+  projectExpanded: boolean;
+  isThreadListExpanded: boolean;
+  threadPreviewLimit: number;
+  getThreadKey: (thread: TThread) => string;
+}): {
+  hasOverflowingThreads: boolean;
+  renderedThreads: readonly TThread[];
+  hiddenThreads: readonly TThread[];
+  showEmptyThreadState: boolean;
+  shouldShowThreadPanel: boolean;
+  emptyThreadStateLabel: "No threads yet" | "All threads archived";
+} {
+  const pinnedCollapsedThread =
+    !input.projectExpanded && input.activeRouteThreadKey
+      ? (input.visibleProjectThreads.find(
+          (thread) => input.getThreadKey(thread) === input.activeRouteThreadKey,
+        ) ?? null)
+      : null;
+
+  const shouldShowThreadPanel = input.projectExpanded || pinnedCollapsedThread !== null;
+  const hasOverflowingThreads = input.visibleProjectThreads.length > input.threadPreviewLimit;
+  const previewThreads =
+    input.isThreadListExpanded || !hasOverflowingThreads
+      ? input.visibleProjectThreads
+      : input.visibleProjectThreads.slice(0, input.threadPreviewLimit);
+  const visibleThreadKeys = new Set(
+    [...previewThreads, ...(pinnedCollapsedThread ? [pinnedCollapsedThread] : [])].map(
+      input.getThreadKey,
+    ),
+  );
+  const hiddenThreads = input.visibleProjectThreads.filter(
+    (thread) => !visibleThreadKeys.has(input.getThreadKey(thread)),
+  );
+  const renderedVisibleThreads = input.visibleProjectThreads.filter((thread) =>
+    visibleThreadKeys.has(input.getThreadKey(thread)),
+  );
+  const renderedThreads = pinnedCollapsedThread ? [pinnedCollapsedThread] : renderedVisibleThreads;
+
+  return {
+    hasOverflowingThreads,
+    renderedThreads,
+    hiddenThreads,
+    showEmptyThreadState: input.projectExpanded && renderedThreads.length === 0,
+    shouldShowThreadPanel,
+    emptyThreadStateLabel:
+      input.visibleProjectThreads.length === 0 && input.archivedProjectThreads.length > 0
+        ? "All threads archived"
+        : "No threads yet",
+  };
+}
+
 export function resolveAdjacentThreadId<T>(input: {
   threadIds: readonly T[];
   currentThreadId: T | null;

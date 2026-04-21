@@ -1699,6 +1699,60 @@ describe("ChatView timeline estimator parity (full app)", () => {
     }
   });
 
+  it("opens project actions from the sidebar and removes an empty project", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createDraftOnlySnapshot(),
+      resolveRpc: (body) => {
+        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+          return {
+            sequence: fixture.snapshot.snapshotSequence + 1,
+          };
+        }
+        return undefined;
+      },
+    });
+
+    try {
+      const projectActionsButton = page.getByTestId("project-actions-button");
+      await projectActionsButton.click();
+
+      await expect.element(page.getByText("Copy Project Path")).toBeInTheDocument();
+      await expect.element(page.getByText("Remove project")).toBeInTheDocument();
+
+      await page.getByText("Remove project").click();
+
+      await vi.waitFor(
+        () => {
+          expect(confirmSpy).toHaveBeenCalledWith('Remove project "Project"?');
+
+          const dispatchRequest = wsRequests.find(
+            (request) =>
+              request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              request.type === "project.delete",
+          ) as
+            | {
+                _tag: string;
+                type?: string;
+                projectId?: string;
+              }
+            | undefined;
+
+          expect(dispatchRequest).toMatchObject({
+            _tag: ORCHESTRATION_WS_METHODS.dispatchCommand,
+            type: "project.delete",
+            projectId: PROJECT_ID,
+          });
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+    } finally {
+      confirmSpy.mockRestore();
+      await mounted.cleanup();
+    }
+  });
+
   it("opens the project cwd for draft threads without a worktree path", async () => {
     setDraftThreadWithoutWorktree();
 

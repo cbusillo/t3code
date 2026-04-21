@@ -1,3 +1,7 @@
+import fsPromises from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+
 import { Cause, Duration, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect";
 import {
   type AuthAccessStreamEvent,
@@ -14,6 +18,7 @@ import {
   OrchestrationGetSnapshotError,
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_WS_METHODS,
+  ProjectBrowseDirectoriesError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   OrchestrationReplayEventsError,
@@ -784,6 +789,37 @@ const makeWsRpcLayer = (currentSessionId: AuthSessionId) =>
                   }),
               ),
             ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.projectsBrowseDirectories]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.projectsBrowseDirectories,
+            Effect.tryPromise({
+              try: async () => {
+                const cwd = input.cwd ?? homedir();
+                const dirents = await fsPromises.readdir(cwd, { withFileTypes: true });
+                const directories = dirents
+                  .filter((entry) => entry.isDirectory())
+                  .map((entry) => ({
+                    name: entry.name,
+                    cwd: path.join(cwd, entry.name),
+                  }))
+                  .sort((left, right) => left.name.localeCompare(right.name));
+                const parentCwd = path.dirname(cwd);
+                return {
+                  cwd,
+                  homeCwd: homedir(),
+                  parentCwd: parentCwd === cwd ? undefined : parentCwd,
+                  entries: directories.slice(0, 200),
+                  truncated: directories.length > 200,
+                };
+              },
+              catch: (cause) =>
+                new ProjectBrowseDirectoriesError({
+                  message: cause instanceof Error ? cause.message : String(cause),
+                  cause,
+                }),
+            }),
             { "rpc.aggregate": "workspace" },
           ),
         [WS_METHODS.projectsWriteFile]: (input) =>

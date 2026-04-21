@@ -1,12 +1,17 @@
 import os from "node:os";
 
 import { assert, expect, it } from "@effect/vitest";
-import { ConfigProvider, Effect, FileSystem, Layer, Option, Path } from "effect";
+import { ConfigProvider, Data, Effect, FileSystem, Layer, Option, Path } from "effect";
 
 import { NetService } from "@t3tools/shared/Net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { deriveServerPaths } from "./config.ts";
 import { resolveServerConfig } from "./cli.ts";
+
+class TestStateDbSeedError extends Data.TaggedError("TestStateDbSeedError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
 
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
   const defaultObservabilityConfig = {
@@ -27,6 +32,107 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     yield* fs.writeFileString(filePath, `${JSON.stringify(payload)}\n`);
     const { fd } = yield* fs.open(filePath, { flag: "r" });
     return fd;
+  });
+
+  const seedProjectStateDb = Effect.fn(function* (input: {
+    readonly dbPath: string;
+    readonly projectCount: number;
+    readonly updatedAt: string;
+  }) {
+    yield* Effect.tryPromise({
+      try: async () => {
+        if (process.versions.bun) {
+          const { Database } = await import("bun:sqlite");
+          const database = new Database(input.dbPath);
+          try {
+            database.exec(`
+              CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                scripts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                default_model_selection_json TEXT
+              );
+            `);
+            for (let index = 0; index < input.projectCount; index += 1) {
+              database
+                .query(
+                  `
+                    INSERT INTO projection_projects (
+                      project_id,
+                      title,
+                      workspace_root,
+                      scripts_json,
+                      created_at,
+                      updated_at,
+                      deleted_at,
+                      default_model_selection_json
+                    ) VALUES (?, ?, ?, '[]', ?, ?, NULL, NULL)
+                  `,
+                )
+                .run(
+                  `project-${String(index)}`,
+                  `Project ${String(index)}`,
+                  `/tmp/project-${String(index)}`,
+                  input.updatedAt,
+                  input.updatedAt,
+                );
+            }
+          } finally {
+            database.close();
+          }
+          return;
+        }
+
+        const { DatabaseSync } = await import("node:sqlite");
+        const database = new DatabaseSync(input.dbPath);
+        try {
+          database.exec(`
+            CREATE TABLE projection_projects (
+              project_id TEXT PRIMARY KEY,
+              title TEXT NOT NULL,
+              workspace_root TEXT NOT NULL,
+              scripts_json TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              deleted_at TEXT,
+              default_model_selection_json TEXT
+            );
+          `);
+          const statement = database.prepare(`
+            INSERT INTO projection_projects (
+              project_id,
+              title,
+              workspace_root,
+              scripts_json,
+              created_at,
+              updated_at,
+              deleted_at,
+              default_model_selection_json
+            ) VALUES (?, ?, ?, '[]', ?, ?, NULL, NULL)
+          `);
+          for (let index = 0; index < input.projectCount; index += 1) {
+            statement.run(
+              `project-${String(index)}`,
+              `Project ${String(index)}`,
+              `/tmp/project-${String(index)}`,
+              input.updatedAt,
+              input.updatedAt,
+            );
+          }
+        } finally {
+          database.close();
+        }
+      },
+      catch: (cause) =>
+        new TestStateDbSeedError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
   });
 
   it.effect("falls back to effect/config values when flags are omitted", () =>
@@ -282,8 +388,151 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: true,
       });
-      assert.equal(join(baseDir, "dev"), resolved.stateDir);
+      assert.equal(join(baseDir, "userdata"), resolved.stateDir);
     }),
+  );
+
+  it.effect("prefers the richer legacy dev state when both state directories exist", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-legacy-state-" });
+      const legacyStateDir = join(baseDir, "dev");
+      const primaryStateDir = join(baseDir, "userdata");
+      yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+      yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+      yield* seedProjectStateDb({
+        dbPath: join(primaryStateDir, "state.sqlite"),
+        projectCount: 1,
+        updatedAt: "2026-04-17T17:00:00.000Z",
+      });
+      yield* seedProjectStateDb({
+        dbPath: join(legacyStateDir, "state.sqlite"),
+        projectCount: 8,
+        updatedAt: "2026-04-17T18:00:00.000Z",
+      });
+
+      const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+      assert.equal(derivedPaths.stateDir, legacyStateDir);
+    }),
+  );
+
+  it.effect("fails when an existing state database cannot be inspected", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-bad-state-" });
+      const primaryStateDir = join(baseDir, "userdata");
+      yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+      yield* fs.writeFileString(join(primaryStateDir, "state.sqlite"), "not-a-sqlite-db");
+
+      const error = yield* Effect.flip(deriveServerPaths(baseDir, undefined));
+
+      assert.equal(error._tag, "StateDirectoryInspectionError");
+      assert.isTrue(error.message.length > 0);
+    }),
+  );
+
+  it.effect(
+    "falls back to the legacy state directory when the primary database is unreadable",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { join } = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-cli-config-state-fallback-",
+        });
+        const legacyStateDir = join(baseDir, "dev");
+        const primaryStateDir = join(baseDir, "userdata");
+        yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+        yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+        yield* fs.writeFileString(join(primaryStateDir, "state.sqlite"), "not-a-sqlite-db");
+        yield* seedProjectStateDb({
+          dbPath: join(legacyStateDir, "state.sqlite"),
+          projectCount: 2,
+          updatedAt: "2026-04-17T18:00:00.000Z",
+        });
+
+        const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+        assert.equal(derivedPaths.stateDir, legacyStateDir);
+      }),
+  );
+
+  it.effect(
+    "preserves the legacy state directory when both stores exist without active projects",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { join } = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-empty-state-" });
+        const legacyStateDir = join(baseDir, "dev");
+        const primaryStateDir = join(baseDir, "userdata");
+        yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+        yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+
+        const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+        assert.equal(derivedPaths.stateDir, legacyStateDir);
+      }),
+  );
+
+  it.effect(
+    "prefers the most recent state directory when both stores have the same active-project count",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { join } = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-tied-state-" });
+        const legacyStateDir = join(baseDir, "dev");
+        const primaryStateDir = join(baseDir, "userdata");
+        yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+        yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+        yield* seedProjectStateDb({
+          dbPath: join(primaryStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt: "2026-04-17T19:00:00.000Z",
+        });
+        yield* seedProjectStateDb({
+          dbPath: join(legacyStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt: "2026-04-17T18:00:00.000Z",
+        });
+
+        const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+        assert.equal(derivedPaths.stateDir, primaryStateDir);
+      }),
+  );
+
+  it.effect(
+    "preserves the legacy state directory when both stores tie on recency and active-project count",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { join } = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-equal-state-" });
+        const legacyStateDir = join(baseDir, "dev");
+        const primaryStateDir = join(baseDir, "userdata");
+        const updatedAt = "2026-04-17T19:00:00.000Z";
+        yield* fs.makeDirectory(legacyStateDir, { recursive: true });
+        yield* fs.makeDirectory(primaryStateDir, { recursive: true });
+        yield* seedProjectStateDb({
+          dbPath: join(primaryStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt,
+        });
+        yield* seedProjectStateDb({
+          dbPath: join(legacyStateDir, "state.sqlite"),
+          projectCount: 1,
+          updatedAt,
+        });
+
+        const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+
+        assert.equal(derivedPaths.stateDir, legacyStateDir);
+      }),
   );
 
   it.effect("creates derived runtime directories during config resolution", () =>

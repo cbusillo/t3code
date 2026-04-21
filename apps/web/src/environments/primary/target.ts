@@ -25,6 +25,33 @@ function swapBaseUrlProtocol(
   return url.toString();
 }
 
+function deriveWebSocketBaseUrl(httpBaseUrl: string): string {
+  const url = new URL(httpBaseUrl);
+  if (url.protocol === "http:") {
+    url.protocol = "ws:";
+  } else if (url.protocol === "https:") {
+    url.protocol = "wss:";
+  } else {
+    throw new Error(`Unsupported HTTP base URL protocol: ${url.protocol}`);
+  }
+  return url.toString();
+}
+
+function deriveBrowserAccessibleWebSocketBaseUrl(
+  httpBaseUrl: string,
+  configuredWsBaseUrl: string,
+): string {
+  const browserUrl = new URL(httpBaseUrl);
+  const wsUrl = new URL(normalizeBaseUrl(configuredWsBaseUrl));
+  if (browserUrl.protocol !== "http:" && browserUrl.protocol !== "https:") {
+    throw new Error(`Unsupported browser origin protocol: ${browserUrl.protocol}`);
+  }
+
+  wsUrl.protocol = browserUrl.protocol === "https:" || wsUrl.protocol === "wss:" ? "wss:" : "ws:";
+  wsUrl.hostname = browserUrl.hostname;
+  return wsUrl.toString();
+}
+
 function normalizeHostname(hostname: string): string {
   return hostname
     .trim()
@@ -90,21 +117,37 @@ function resolveConfiguredPrimaryTarget(): PrimaryEnvironmentTarget | null {
   };
 }
 
-function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
-  const httpBaseUrl = normalizeBaseUrl(window.location.origin);
-  const url = new URL(httpBaseUrl);
-  if (url.protocol === "http:") {
-    url.protocol = "ws:";
-  } else if (url.protocol === "https:") {
-    url.protocol = "wss:";
-  } else {
-    throw new Error(`Unsupported HTTP base URL protocol: ${url.protocol}`);
+function shouldPreferWindowOriginTarget(
+  configuredTarget: PrimaryEnvironmentTarget | null,
+): boolean {
+  if (!configuredTarget || configuredTarget.source !== "configured") {
+    return false;
   }
+
+  const currentUrl = new URL(window.location.href);
+  if (isLoopbackHostname(currentUrl.hostname)) {
+    return false;
+  }
+
+  const configuredHttpUrl = new URL(configuredTarget.target.httpBaseUrl);
+  const configuredWsUrl = new URL(configuredTarget.target.wsBaseUrl);
+  return (
+    isLoopbackHostname(configuredHttpUrl.hostname) && isLoopbackHostname(configuredWsUrl.hostname)
+  );
+}
+
+function resolveWindowOriginPrimaryTarget(
+  configuredTarget: PrimaryEnvironmentTarget | null = null,
+): PrimaryEnvironmentTarget {
+  const httpBaseUrl = normalizeBaseUrl(window.location.origin);
+  const wsBaseUrl = configuredTarget
+    ? deriveBrowserAccessibleWebSocketBaseUrl(httpBaseUrl, configuredTarget.target.wsBaseUrl)
+    : deriveWebSocketBaseUrl(httpBaseUrl);
   return {
     source: "window-origin",
     target: {
       httpBaseUrl,
-      wsBaseUrl: url.toString(),
+      wsBaseUrl,
     },
   };
 }
@@ -150,9 +193,15 @@ export function resolvePrimaryEnvironmentHttpUrl(
 }
 
 export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget | null {
-  return (
-    resolveDesktopPrimaryTarget() ??
-    resolveConfiguredPrimaryTarget() ??
-    resolveWindowOriginPrimaryTarget()
-  );
+  const desktopTarget = resolveDesktopPrimaryTarget();
+  if (desktopTarget) {
+    return desktopTarget;
+  }
+
+  const configuredTarget = resolveConfiguredPrimaryTarget();
+  if (shouldPreferWindowOriginTarget(configuredTarget)) {
+    return resolveWindowOriginPrimaryTarget(configuredTarget);
+  }
+
+  return configuredTarget ?? resolveWindowOriginPrimaryTarget();
 }

@@ -353,6 +353,64 @@ describe("resolveInitialServerAuthGateState", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("maps structured bootstrap auth errors to friendly pairing messages", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: "expired_bootstrap_credential",
+            message: "Bootstrap credential expired.",
+            retryable: false,
+          },
+        },
+        { status: 401 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { submitServerAuthCredential } = await import("./environments/primary");
+
+    await expect(submitServerAuthCredential("expired-token")).rejects.toMatchObject({
+      message: "That pairing token expired. Generate a new one and try again.",
+      code: "expired_bootstrap_credential",
+      retryable: false,
+    });
+  });
+
+  it("deduplicates concurrent submissions for the same pairing credential", async () => {
+    let resolveBootstrapResponse: ((value: Response) => void) | undefined;
+    const bootstrapResponse = new Promise<Response>((resolve) => {
+      resolveBootstrapResponse = resolve;
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input) => {
+      if (String(input).endsWith("/api/auth/bootstrap")) {
+        return bootstrapResponse;
+      }
+
+      throw new Error(`Unexpected fetch call: ${String(input)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { submitServerAuthCredential } = await import("./environments/primary");
+
+    const first = submitServerAuthCredential("shared-token");
+    const second = submitServerAuthCredential("shared-token");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveBootstrapResponse?.(
+      jsonResponse({
+        authenticated: true,
+        role: "client",
+        sessionMethod: "browser-session-cookie",
+        expiresAt: "2026-04-05T00:00:00.000Z",
+      }),
+    );
+
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for the authenticated session to become observable after silent desktop bootstrap", async () => {
     vi.useFakeTimers();
     const fetchMock = vi

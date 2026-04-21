@@ -23,6 +23,10 @@ import { OrchestrationEventStoreLive } from "../../persistence/Layers/Orchestrat
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import {
+  EveryCodeAdapter,
+  type EveryCodeAdapterShape,
+} from "../../provider/Services/EveryCodeAdapter.ts";
+import {
   ProviderService,
   type ProviderServiceShape,
 } from "../../provider/Services/ProviderService.ts";
@@ -47,8 +51,8 @@ const asApprovalRequestId = (value: string): ApprovalRequestId => ApprovalReques
 const asMessageId = (value: string): MessageId => MessageId.make(value);
 const asTurnId = (value: string): TurnId => TurnId.make(value);
 
-const deriveServerPathsSync = (baseDir: string, devUrl: URL | undefined) =>
-  Effect.runSync(deriveServerPaths(baseDir, devUrl).pipe(Effect.provide(NodeServices.layer)));
+const deriveServerPathsForTest = (baseDir: string, devUrl: URL | undefined) =>
+  Effect.runPromise(deriveServerPaths(baseDir, devUrl).pipe(Effect.provide(NodeServices.layer)));
 
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
@@ -101,11 +105,12 @@ describe("ProviderCommandReactor", () => {
     readonly baseDir?: string;
     readonly threadModelSelection?: ModelSelection;
     readonly sessionModelSwitch?: "unsupported" | "in-session";
+    readonly setThreadOwnershipImpl?: EveryCodeAdapterShape["setThreadOwnership"];
   }) {
     const now = new Date().toISOString();
     const baseDir = input?.baseDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "t3code-reactor-"));
     createdBaseDirs.add(baseDir);
-    const { stateDir } = deriveServerPathsSync(baseDir, undefined);
+    const { stateDir } = await deriveServerPathsForTest(baseDir, undefined);
     createdStateDirs.add(stateDir);
     const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
     let nextSessionIndex = 1;
@@ -169,6 +174,14 @@ describe("ProviderCommandReactor", () => {
           runtimeSessions.splice(index, 1);
         }
       }),
+    );
+    const setThreadOwnership = vi.fn<EveryCodeAdapterShape["setThreadOwnership"]>(
+      input?.setThreadOwnershipImpl ??
+        ((input) =>
+          Effect.succeed({
+            owner: input.owner,
+            tuiResumeCommand: `code resume ${input.conversationId}`,
+          })),
     );
     const renameBranch = vi.fn((input: unknown) =>
       Effect.succeed({
@@ -246,6 +259,25 @@ describe("ProviderCommandReactor", () => {
     const layer = ProviderCommandReactorLive.pipe(
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
+      Layer.provideMerge(
+        Layer.succeed(EveryCodeAdapter, {
+          provider: "everyCode",
+          capabilities: { sessionModelSwitch: "in-session" },
+          startSession: vi.fn(),
+          sendTurn: vi.fn(),
+          interruptTurn: vi.fn(),
+          respondToRequest: vi.fn(),
+          respondToUserInput: vi.fn(),
+          stopSession: vi.fn(),
+          setThreadOwnership,
+          listSessions: vi.fn(),
+          hasSession: vi.fn(),
+          readThread: vi.fn(),
+          rollbackThread: vi.fn(),
+          stopAll: vi.fn(),
+          streamEvents: Stream.empty,
+        } satisfies EveryCodeAdapterShape),
+      ),
       Layer.provideMerge(Layer.succeed(GitCore, { renameBranch } as unknown as GitCoreShape)),
       Layer.provideMerge(
         Layer.succeed(GitStatusBroadcaster, {
@@ -309,6 +341,7 @@ describe("ProviderCommandReactor", () => {
       respondToRequest,
       respondToUserInput,
       stopSession,
+      setThreadOwnership,
       renameBranch,
       refreshStatus,
       generateBranchName,
@@ -351,10 +384,20 @@ describe("ProviderCommandReactor", () => {
       runtimeMode: "approval-required",
     });
 
+    await waitFor(async () => {
+      const readModel = await Effect.runPromise(harness.engine.getReadModel());
+      const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+      return thread?.session?.ownership?.owner === "web";
+    });
+
     const readModel = await Effect.runPromise(harness.engine.getReadModel());
     const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.runtimeMode).toBe("approval-required");
+    expect(thread?.session?.ownership).toEqual({
+      owner: "web",
+      tuiResumeCommand: null,
+    });
   });
 
   it("generates a thread title on the first turn", async () => {
@@ -1168,7 +1211,8 @@ describe("ProviderCommandReactor", () => {
     const readModel = await Effect.runPromise(harness.engine.getReadModel());
     const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
     expect(thread?.session?.threadId).toBe("thread-1");
-    expect(thread?.session?.runtimeMode).toBe("approval-required");
+    expect(thread?.runtimeMode).toBe("full-access");
+    expect(thread?.session?.runtimeMode).toBe("full-access");
   });
 
   it("does not inject derived model options when restarting claude on runtime mode changes", async () => {
@@ -1774,5 +1818,124 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.status).toBe("stopped");
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.activeTurnId).toBeNull();
+  });
+
+  it("hands an Every Code session off to the TUI and preserves the resume command", async () => {
+    const harness = await createHarness({
+      threadModelSelection: {
+        provider: "everyCode",
+        model: "gpt-5",
+      },
+    });
+    const now = new Date().toISOString();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-session-set-for-handoff"),
+        threadId: ThreadId.make("thread-1"),
+        session: {
+          threadId: ThreadId.make("thread-1"),
+          status: "ready",
+          providerName: "everyCode",
+          runtimeMode: "full-access",
+          ownership: {
+            owner: "web",
+            tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /repo/project",
+          },
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.handoff",
+        commandId: CommandId.make("cmd-session-handoff"),
+        threadId: ThreadId.make("thread-1"),
+        target: "tui",
+        createdAt: now,
+      }),
+    );
+    await harness.drain();
+
+    expect(harness.stopSession.mock.calls.length).toBe(0);
+
+    const readModel = await Effect.runPromise(harness.engine.getReadModel());
+    const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+    expect(thread?.session).not.toBeNull();
+    expect(thread?.session?.status).toBe("stopped");
+    expect(harness.setThreadOwnership).toHaveBeenCalledWith({
+      threadId: ThreadId.make("thread-1"),
+      conversationId: "550e8400-e29b-41d4-a716-446655440000",
+      owner: "tui",
+      cwd: "/tmp/provider-project",
+    });
+    expect(thread?.session?.ownership).toEqual({
+      owner: "tui",
+      tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /tmp/provider-project",
+    });
+  });
+
+  it("persists the handoff state even if the native Every Code ownership update fails", async () => {
+    const harness = await createHarness({
+      threadModelSelection: {
+        provider: "everyCode",
+        model: "gpt-5",
+      },
+      setThreadOwnershipImpl: () =>
+        Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: "everyCode",
+            method: "thread/ownership/set",
+            detail: "ownership update failed",
+          }),
+        ),
+    });
+    const now = new Date().toISOString();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-session-set-for-handoff-failure"),
+        threadId: ThreadId.make("thread-1"),
+        session: {
+          threadId: ThreadId.make("thread-1"),
+          status: "ready",
+          providerName: "everyCode",
+          runtimeMode: "full-access",
+          ownership: {
+            owner: "web",
+            tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /repo/project",
+          },
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.handoff",
+        commandId: CommandId.make("cmd-session-handoff-failure"),
+        threadId: ThreadId.make("thread-1"),
+        target: "tui",
+        createdAt: now,
+      }),
+    );
+    await harness.drain();
+
+    const readModel = await Effect.runPromise(harness.engine.getReadModel());
+    const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+    expect(thread?.session?.status).toBe("stopped");
+    expect(thread?.session?.ownership).toEqual({
+      owner: "tui",
+      tuiResumeCommand: "code resume 550e8400-e29b-41d4-a716-446655440000 -C /tmp/provider-project",
+    });
   });
 });

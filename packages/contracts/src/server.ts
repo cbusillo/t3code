@@ -3,6 +3,7 @@ import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { ServerAuthDescriptor } from "./auth.ts";
 import {
   IsoDateTime,
+  NonEmptyString,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -101,6 +102,16 @@ export const ServerProviderCapabilities = Schema.Struct({
 });
 export type ServerProviderCapabilities = typeof ServerProviderCapabilities.Type;
 
+export const ServerProviderBinary = Schema.Struct({
+  configuredPath: NonEmptyString,
+  resolvedPath: Schema.optionalKey(NonEmptyString),
+  repositoryRoot: Schema.optionalKey(NonEmptyString),
+  branch: Schema.optionalKey(NonEmptyString),
+  revision: Schema.optionalKey(NonEmptyString),
+  dirty: Schema.optionalKey(Schema.Boolean),
+});
+export type ServerProviderBinary = typeof ServerProviderBinary.Type;
+
 export const ServerProvider = Schema.Struct({
   provider: ProviderKind,
   enabled: Schema.Boolean,
@@ -112,6 +123,7 @@ export const ServerProvider = Schema.Struct({
   message: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),
   capabilities: Schema.optional(ServerProviderCapabilities),
+  binary: Schema.optionalKey(ServerProviderBinary),
   slashCommands: Schema.Array(ServerProviderSlashCommand).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -247,6 +259,35 @@ export const ServerLifecycleStreamReadyEvent = Schema.Struct({
   payload: ServerLifecycleReadyPayload,
 });
 export type ServerLifecycleStreamReadyEvent = typeof ServerLifecycleStreamReadyEvent.Type;
+
+export const ServerTuiSessionCatalogEntry = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  rolloutPath: Schema.optional(TrimmedNonEmptyString),
+  cwd: TrimmedNonEmptyString,
+  displayCwd: TrimmedNonEmptyString,
+  gitProjectRoot: Schema.optional(TrimmedNonEmptyString),
+  gitBranch: Schema.optional(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+  lastEventAt: IsoDateTime,
+  messageCount: NonNegativeInt,
+  lastUserSnippet: Schema.optional(TrimmedNonEmptyString),
+  resumeCommand: TrimmedNonEmptyString,
+});
+export type ServerTuiSessionCatalogEntry = typeof ServerTuiSessionCatalogEntry.Type;
+
+export const ServerTuiSessionCatalog = Schema.Array(ServerTuiSessionCatalogEntry);
+export type ServerTuiSessionCatalog = typeof ServerTuiSessionCatalog.Type;
+
+export const ServerTuiSessionTakeoverInput = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+});
+export type ServerTuiSessionTakeoverInput = typeof ServerTuiSessionTakeoverInput.Type;
+
+export const ServerTuiSessionTakeoverResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+});
+export type ServerTuiSessionTakeoverResult = typeof ServerTuiSessionTakeoverResult.Type;
 
 export const ServerLifecycleStreamEvent = Schema.Union([
   ServerLifecycleStreamWelcomeEvent,

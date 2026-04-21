@@ -22,6 +22,7 @@ import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useSettings } from "./useSettings";
+import { getTuiOwnedThreadMutationTitle, isTuiOwnedSession } from "../lib/threadOwnership";
 
 export function useThreadActions() {
   const sidebarThreadSortOrder = useSettings((settings) => settings.sidebarThreadSortOrder);
@@ -57,6 +58,13 @@ export function useThreadActions() {
     return resolveThreadRouteRef(currentRouteParams);
   }, [router]);
 
+  const warnTuiOwnedThreadMutation = useCallback((action: string) => {
+    toastManager.add({
+      type: "warning",
+      title: getTuiOwnedThreadMutationTitle(action),
+    });
+  }, []);
+
   const archiveThread = useCallback(
     async (target: ScopedThreadRef) => {
       const api = readEnvironmentApi(target.environmentId);
@@ -64,8 +72,15 @@ export function useThreadActions() {
       const resolved = resolveThreadTarget(target);
       if (!resolved) return;
       const { thread, threadRef } = resolved;
+      if (thread.archivedAt !== null) {
+        return;
+      }
       if (thread.session?.status === "running" && thread.session.activeTurnId != null) {
         throw new Error("Cannot archive a running thread.");
+      }
+      if (isTuiOwnedSession(thread.session)) {
+        warnTuiOwnedThreadMutation("archiving this thread");
+        return;
       }
 
       await api.orchestration.dispatchCommand({
@@ -82,18 +97,23 @@ export function useThreadActions() {
         await handleNewThreadRef.current(scopeProjectRef(thread.environmentId, thread.projectId));
       }
     },
-    [getCurrentRouteThreadRef, resolveThreadTarget],
+    [getCurrentRouteThreadRef, resolveThreadTarget, warnTuiOwnedThreadMutation],
   );
 
-  const unarchiveThread = useCallback(async (target: ScopedThreadRef) => {
-    const api = readEnvironmentApi(target.environmentId);
-    if (!api) return;
-    await api.orchestration.dispatchCommand({
-      type: "thread.unarchive",
-      commandId: newCommandId(),
-      threadId: target.threadId,
-    });
-  }, []);
+  const unarchiveThread = useCallback(
+    async (target: ScopedThreadRef) => {
+      const api = readEnvironmentApi(target.environmentId);
+      if (!api) return;
+      const resolved = resolveThreadTarget(target);
+      if (!resolved) return;
+      await api.orchestration.dispatchCommand({
+        type: "thread.unarchive",
+        commandId: newCommandId(),
+        threadId: target.threadId,
+      });
+    },
+    [resolveThreadTarget],
+  );
 
   const deleteThread = useCallback(
     async (target: ScopedThreadRef, opts: { deletedThreadKeys?: ReadonlySet<string> } = {}) => {
@@ -102,6 +122,10 @@ export function useThreadActions() {
       const resolved = resolveThreadTarget(target);
       if (!resolved) return;
       const { thread, threadRef } = resolved;
+      if (isTuiOwnedSession(thread.session)) {
+        warnTuiOwnedThreadMutation("deleting this thread");
+        return;
+      }
       const state = useStore.getState();
       const threads = selectThreadsForEnvironment(state, threadRef.environmentId);
       const threadProject = selectProjectByRef(state, {
@@ -143,14 +167,20 @@ export function useThreadActions() {
         ));
 
       if (thread.session && thread.session.status !== "closed") {
-        await api.orchestration
-          .dispatchCommand({
+        try {
+          await api.orchestration.dispatchCommand({
             type: "thread.session.stop",
             commandId: newCommandId(),
             threadId: threadRef.threadId,
             createdAt: new Date().toISOString(),
-          })
-          .catch(() => undefined);
+          });
+        } catch (error) {
+          toastManager.add({
+            type: "warning",
+            title: "Stopping the session failed. Deleting the thread anyway.",
+            description: error instanceof Error ? error.message : "Unable to stop the session.",
+          });
+        }
       }
 
       try {
@@ -170,11 +200,20 @@ export function useThreadActions() {
         deletedThreadIds,
         sortOrder: sidebarThreadSortOrder,
       });
-      await api.orchestration.dispatchCommand({
-        type: "thread.delete",
-        commandId: newCommandId(),
-        threadId: threadRef.threadId,
-      });
+      try {
+        await api.orchestration.dispatchCommand({
+          type: "thread.delete",
+          commandId: newCommandId(),
+          threadId: threadRef.threadId,
+        });
+      } catch (error) {
+        toastManager.add({
+          type: "warning",
+          title: "Failed to delete thread.",
+          description: error instanceof Error ? error.message : "An error occurred.",
+        });
+        return;
+      }
       clearComposerDraftForThread(threadRef);
       clearProjectDraftThreadById(
         scopeProjectRef(threadRef.environmentId, thread.projectId),
@@ -243,6 +282,7 @@ export function useThreadActions() {
       queryClient,
       resolveThreadTarget,
       sidebarThreadSortOrder,
+      warnTuiOwnedThreadMutation,
     ],
   );
 

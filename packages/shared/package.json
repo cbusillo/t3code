@@ -60,6 +60,10 @@
       "types": "./src/provider.ts",
       "import": "./src/provider.ts"
     },
+    "./assistantText": {
+      "types": "./src/assistantText.ts",
+      "import": "./src/assistantText.ts"
+    },
     "./searchRanking": {
       "types": "./src/searchRanking.ts",
       "import": "./src/searchRanking.ts"

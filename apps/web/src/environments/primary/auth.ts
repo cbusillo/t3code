@@ -1,4 +1,6 @@
 import type {
+  AuthErrorCode,
+  AuthErrorResponse,
   AuthBootstrapInput,
   AuthBootstrapResult,
   AuthClientMetadata,
@@ -21,6 +23,8 @@ import { Data, Predicate } from "effect";
 export class BootstrapHttpError extends Data.TaggedError("BootstrapHttpError")<{
   readonly message: string;
   readonly status: number;
+  readonly code?: AuthErrorCode;
+  readonly retryable?: boolean;
 }> {}
 const isBootstrapHttpError = (u: unknown): u is BootstrapHttpError =>
   Predicate.isTagged(u, "BootstrapHttpError");
@@ -58,6 +62,7 @@ type ServerAuthGateState =
 
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
+const inFlightCredentialSubmissions = new Map<string, Promise<void>>();
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
 
@@ -106,8 +111,66 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
 }
 
 async function readErrorMessage(response: Response, fallbackMessage: string): Promise<string> {
+  const details = await readAuthErrorDetails(response, fallbackMessage);
+  return describeAuthError(details.code, details.message);
+}
+
+async function readAuthErrorDetails(
+  response: Response,
+  fallbackMessage: string,
+): Promise<{
+  readonly code?: AuthErrorCode;
+  readonly message: string;
+  readonly retryable: boolean;
+}> {
   const text = await response.text();
-  return text || fallbackMessage;
+  if (text.trim().length === 0) {
+    return { message: fallbackMessage, retryable: response.status >= 500 };
+  }
+
+  try {
+    const parsed = JSON.parse(text) as Partial<AuthErrorResponse>;
+    const code = parsed?.error?.code;
+    const message = parsed?.error?.message;
+    const retryable = parsed?.error?.retryable;
+    if (typeof message === "string" && message.trim().length > 0) {
+      return {
+        ...(typeof code === "string" ? { code } : {}),
+        message,
+        retryable: typeof retryable === "boolean" ? retryable : response.status >= 500,
+      };
+    }
+  } catch {
+    // Fall back to plain-text errors for older servers and non-JSON responses.
+  }
+
+  return {
+    message: text || fallbackMessage,
+    retryable: response.status >= 500,
+  };
+}
+
+function describeAuthError(code: AuthErrorCode | undefined, fallbackMessage: string): string {
+  switch (code) {
+    case "invalid_bootstrap_credential":
+      return "That pairing token was not recognized. Check it and try again.";
+    case "expired_bootstrap_credential":
+      return "That pairing token expired. Generate a new one and try again.";
+    case "unavailable_bootstrap_credential":
+      return "That pairing token has already been used or revoked. Generate a new one and try again.";
+    case "invalid_session":
+    case "expired_session":
+    case "revoked_session":
+      return "Your saved sign-in was cleared. Pair this device again.";
+    case "authentication_required":
+      return "Sign in to this environment to continue.";
+    case "forbidden":
+      return "This device is not allowed to perform that action.";
+    case "internal_error":
+      return "T3 Code could not complete sign-in right now. Try again in a moment.";
+    default:
+      return fallbackMessage;
+  }
 }
 
 async function exchangeBootstrapCredential(credential: string): Promise<AuthBootstrapResult> {
@@ -123,10 +186,15 @@ async function exchangeBootstrapCredential(credential: string): Promise<AuthBoot
     });
 
     if (!response.ok) {
-      const message = await response.text();
+      const details = await readAuthErrorDetails(
+        response,
+        `Failed to bootstrap auth session (${response.status}).`,
+      );
       throw new BootstrapHttpError({
-        message: message || `Failed to bootstrap auth session (${response.status}).`,
+        message: describeAuthError(details.code, details.message),
         status: response.status,
+        ...(details.code ? { code: details.code } : {}),
+        retryable: details.retryable,
       });
     }
 
@@ -225,10 +293,27 @@ export async function submitServerAuthCredential(credential: string): Promise<vo
     throw new Error("Enter a pairing token to continue.");
   }
 
-  resolvedAuthenticatedGateState = null;
-  await exchangeBootstrapCredential(trimmedCredential);
-  bootstrapPromise = null;
-  stripPairingTokenFromUrl();
+  const inFlightSubmission = inFlightCredentialSubmissions.get(trimmedCredential);
+  if (inFlightSubmission) {
+    return inFlightSubmission;
+  }
+
+  const submission = (async () => {
+    resolvedAuthenticatedGateState = null;
+    await exchangeBootstrapCredential(trimmedCredential);
+    bootstrapPromise = null;
+    stripPairingTokenFromUrl();
+  })();
+
+  inFlightCredentialSubmissions.set(trimmedCredential, submission);
+
+  try {
+    await submission;
+  } finally {
+    if (inFlightCredentialSubmissions.get(trimmedCredential) === submission) {
+      inFlightCredentialSubmissions.delete(trimmedCredential);
+    }
+  }
 }
 
 export async function createServerPairingCredential(
@@ -370,4 +455,5 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
 export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
   resolvedAuthenticatedGateState = null;
+  inFlightCredentialSubmissions.clear();
 }

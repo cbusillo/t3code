@@ -347,6 +347,10 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             status: "running",
             providerName: "codex",
             runtimeMode: "approval-required",
+            ownership: {
+              owner: "web",
+              tuiResumeCommand: null,
+            },
             activeTurnId: asTurnId("turn-1"),
             lastError: null,
             updatedAt: "2026-02-24T00:00:07.000Z",
@@ -412,6 +416,10 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             status: "running",
             providerName: "codex",
             runtimeMode: "approval-required",
+            ownership: {
+              owner: "web",
+              tuiResumeCommand: null,
+            },
             activeTurnId: asTurnId("turn-1"),
             lastError: null,
             updatedAt: "2026-02-24T00:00:07.000Z",
@@ -1018,6 +1026,143 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.equal(threadDetail.value.latestTurn?.turnId, asTurnId("turn-running"));
         assert.equal(threadDetail.value.latestTurn?.state, "running");
         assert.equal(threadDetail.value.latestTurn?.startedAt, "2026-04-02T00:00:30.000Z");
+      }
+    }),
+  );
+
+  it.effect("preserves persisted session ownership across snapshot and detail reloads", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`DELETE FROM projection_projects`;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_thread_sessions`;
+      yield* sql`DELETE FROM projection_thread_messages`;
+      yield* sql`DELETE FROM projection_thread_proposed_plans`;
+      yield* sql`DELETE FROM projection_thread_activities`;
+      yield* sql`DELETE FROM projection_turns`;
+      yield* sql`DELETE FROM projection_state`;
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id,
+          title,
+          workspace_root,
+          default_model_selection_json,
+          scripts_json,
+          created_at,
+          updated_at,
+          deleted_at
+        )
+        VALUES (
+          'project-ownership',
+          'Ownership Project',
+          '/tmp/project-ownership',
+          '{"provider":"everyCode","model":"gpt-5.4"}',
+          '[]',
+          '2026-04-20T00:00:00.000Z',
+          '2026-04-20T00:00:00.000Z',
+          NULL
+        )
+      `;
+
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id,
+          project_id,
+          title,
+          model_selection_json,
+          runtime_mode,
+          interaction_mode,
+          branch,
+          worktree_path,
+          latest_turn_id,
+          latest_user_message_at,
+          pending_approval_count,
+          pending_user_input_count,
+          has_actionable_proposed_plan,
+          created_at,
+          updated_at,
+          archived_at,
+          deleted_at
+        )
+        VALUES (
+          'thread-ownership',
+          'project-ownership',
+          'Ownership Thread',
+          '{"provider":"everyCode","model":"gpt-5.4"}',
+          'full-access',
+          'default',
+          'feature/ownership',
+          '/tmp/project-ownership-worktree',
+          NULL,
+          NULL,
+          0,
+          0,
+          0,
+          '2026-04-20T00:00:01.000Z',
+          '2026-04-20T00:00:01.000Z',
+          NULL,
+          NULL
+        )
+      `;
+
+      yield* sql`
+        INSERT INTO projection_thread_sessions (
+          thread_id,
+          status,
+          provider_name,
+          runtime_mode,
+          owner,
+          tui_resume_command,
+          active_turn_id,
+          last_error,
+          updated_at
+        )
+        VALUES (
+          'thread-ownership',
+          'ready',
+          'everyCode',
+          'full-access',
+          'tui',
+          'code resume conv-ownership -C /tmp/project-ownership-worktree',
+          NULL,
+          NULL,
+          '2026-04-20T00:00:02.000Z'
+        )
+      `;
+
+      for (const projector of Object.values(ORCHESTRATION_PROJECTOR_NAMES)) {
+        yield* sql`
+          INSERT INTO projection_state (
+            projector,
+            last_applied_sequence,
+            updated_at
+          )
+          VALUES (
+            ${projector},
+            1,
+            '2026-04-20T00:00:03.000Z'
+          )
+        `;
+      }
+
+      const snapshot = yield* snapshotQuery.getSnapshot();
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(
+        ThreadId.make("thread-ownership"),
+      );
+
+      assert.deepStrictEqual(snapshot.threads[0]?.session?.ownership, {
+        owner: "tui",
+        tuiResumeCommand: "code resume conv-ownership -C /tmp/project-ownership-worktree",
+      });
+      assert.equal(threadDetail._tag, "Some");
+      if (threadDetail._tag === "Some") {
+        assert.deepStrictEqual(threadDetail.value.session?.ownership, {
+          owner: "tui",
+          tuiResumeCommand: "code resume conv-ownership -C /tmp/project-ownership-worktree",
+        });
       }
     }),
   );

@@ -1,4 +1,5 @@
 import type {
+  ServerProviderBinary,
   ModelCapabilities,
   ServerProvider,
   ServerProviderAuth,
@@ -28,6 +29,7 @@ export interface ProviderProbeResult {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProviderAuth;
   readonly message?: string;
+  readonly binary?: ServerProviderBinary;
 }
 
 export function nonEmptyTrimmed(value: string | undefined): string | undefined {
@@ -150,6 +152,7 @@ export function buildServerProvider(input: {
     ...(input.probe.message ? { message: input.probe.message } : {}),
     models: input.models,
     capabilities: getServerProviderCapabilities(input.provider, input.capabilities),
+    ...(input.probe.binary ? { binary: input.probe.binary } : {}),
     slashCommands: [...(input.slashCommands ?? [])],
     skills: [...(input.skills ?? [])],
   };

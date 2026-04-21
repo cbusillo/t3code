@@ -100,6 +100,32 @@ export const ServerAuthDescriptor = Schema.Struct({
 });
 export type ServerAuthDescriptor = typeof ServerAuthDescriptor.Type;
 
+export const AuthErrorCode = Schema.Literals([
+  "authentication_required",
+  "forbidden",
+  "invalid_bootstrap_credential",
+  "expired_bootstrap_credential",
+  "unavailable_bootstrap_credential",
+  "invalid_session",
+  "expired_session",
+  "revoked_session",
+  "invalid_payload",
+  "internal_error",
+]);
+export type AuthErrorCode = typeof AuthErrorCode.Type;
+
+export const AuthErrorDetails = Schema.Struct({
+  code: AuthErrorCode,
+  message: TrimmedNonEmptyString,
+  retryable: Schema.Boolean,
+});
+export type AuthErrorDetails = typeof AuthErrorDetails.Type;
+
+export const AuthErrorResponse = Schema.Struct({
+  error: AuthErrorDetails,
+});
+export type AuthErrorResponse = typeof AuthErrorResponse.Type;
+
 export const AuthBootstrapInput = Schema.Struct({
   credential: TrimmedNonEmptyString,
 });

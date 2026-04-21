@@ -34,6 +34,7 @@ interface ChatHeaderProps {
   terminalToggleShortcutLabel: string | null;
   diffToggleShortcutLabel: string | null;
   gitCwd: string | null;
+  readOnlyReason?: string | null;
   diffOpen: boolean;
   onRunProjectScript: (script: ProjectScript) => void;
   onAddProjectScript: (input: NewProjectScriptInput) => Promise<void>;
@@ -60,6 +61,7 @@ export const ChatHeader = memo(function ChatHeader({
   terminalToggleShortcutLabel,
   diffToggleShortcutLabel,
   gitCwd,
+  readOnlyReason = null,
   diffOpen,
   onRunProjectScript,
   onAddProjectScript,
@@ -95,6 +97,8 @@ export const ChatHeader = memo(function ChatHeader({
             scripts={activeProjectScripts}
             keybindings={keybindings}
             preferredScriptId={preferredScriptId}
+            disabled={readOnlyReason !== null}
+            disabledReason={readOnlyReason}
             onRunScript={onRunProjectScript}
             onAddScript={onAddProjectScript}
             onUpdateScript={onUpdateProjectScript}
@@ -112,6 +116,8 @@ export const ChatHeader = memo(function ChatHeader({
           <GitActionsControl
             gitCwd={gitCwd}
             activeThreadRef={scopeThreadRef(activeThreadEnvironmentId, activeThreadId)}
+            disabled={readOnlyReason !== null}
+            disabledReason={readOnlyReason}
             {...(draftId ? { draftId } : {})}
           />
         )}

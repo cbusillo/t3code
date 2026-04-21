@@ -6,7 +6,7 @@
  *
  * @module ServerConfig
  */
-import { Effect, FileSystem, Layer, LogLevel, Path, Schema, Context } from "effect";
+import { Context, Data, Effect, FileSystem, Layer, LogLevel, Path, Result, Schema } from "effect";
 
 export const DEFAULT_PORT = 3773;
 
@@ -67,12 +67,195 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly logWebSocketEvents: boolean;
 }
 
+const PRIMARY_STATE_DIR_NAME = "userdata";
+const LEGACY_STATE_DIR_NAME = "dev";
+const STATE_DB_FILENAME = "state.sqlite";
+
+class StateDirectoryInspectionError extends Data.TaggedError("StateDirectoryInspectionError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+interface StateDirectorySummary {
+  readonly exists: boolean;
+  readonly activeProjectCount: number;
+  readonly latestProjectUpdatedAt: number;
+}
+
+const EMPTY_EXISTING_STATE_DIRECTORY_SUMMARY: StateDirectorySummary = {
+  exists: true,
+  activeProjectCount: 0,
+  latestProjectUpdatedAt: Number.NEGATIVE_INFINITY,
+};
+
+const EMPTY_STATE_DIRECTORY_SUMMARY: StateDirectorySummary = {
+  exists: false,
+  activeProjectCount: 0,
+  latestProjectUpdatedAt: Number.NEGATIVE_INFINITY,
+};
+
+function isLegacyProjectionProjectsMissingError(error: StateDirectoryInspectionError): boolean {
+  const message = error.message.toLowerCase();
+  return message.includes("projection_projects") && message.includes("no such table");
+}
+
+const openStateDatabase = async (
+  dbPath: string,
+): Promise<{
+  readonly querySingle: <TRow extends Record<string, unknown>>(sql: string) => TRow | null;
+  readonly close: () => void;
+}> => {
+  if (process.versions.bun) {
+    const { Database } = await import("bun:sqlite");
+    const database = new Database(dbPath, { readonly: true });
+    return {
+      querySingle: <TRow extends Record<string, unknown>>(sql: string) =>
+        (database.query(sql).get() as TRow | null) ?? null,
+      close: () => database.close(),
+    };
+  }
+
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(dbPath, { readOnly: true });
+  return {
+    querySingle: <TRow extends Record<string, unknown>>(sql: string) =>
+      (database.prepare(sql).get() as TRow | null) ?? null,
+    close: () => database.close(),
+  };
+};
+
+const readStateDirectorySummary = Effect.fn(function* (stateDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const stateDirStat = yield* fs.stat(stateDir).pipe(Effect.catch(() => Effect.succeed(null)));
+  if (stateDirStat?.type !== "Directory") {
+    return EMPTY_STATE_DIRECTORY_SUMMARY;
+  }
+
+  const dbPath = path.join(stateDir, STATE_DB_FILENAME);
+  const dbStat = yield* fs.stat(dbPath).pipe(Effect.catch(() => Effect.succeed(null)));
+  if (dbStat?.type !== "File") {
+    return EMPTY_EXISTING_STATE_DIRECTORY_SUMMARY;
+  }
+
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const database = await openStateDatabase(dbPath);
+      try {
+        const projectCountRow = database.querySingle<{ count?: number }>(
+          "SELECT COUNT(*) AS count FROM projection_projects WHERE deleted_at IS NULL",
+        );
+        const latestProjectUpdatedAtRow = database.querySingle<{ updatedAt?: string | null }>(
+          "SELECT MAX(updated_at) AS updatedAt FROM projection_projects WHERE deleted_at IS NULL",
+        );
+        const latestProjectUpdatedAt = latestProjectUpdatedAtRow?.updatedAt;
+        const latestProjectUpdatedAtMs = latestProjectUpdatedAt
+          ? Date.parse(latestProjectUpdatedAt)
+          : Number.NEGATIVE_INFINITY;
+        return {
+          exists: true,
+          activeProjectCount: projectCountRow?.count ?? 0,
+          latestProjectUpdatedAt: Number.isNaN(latestProjectUpdatedAtMs)
+            ? Number.NEGATIVE_INFINITY
+            : latestProjectUpdatedAtMs,
+        } satisfies StateDirectorySummary;
+      } finally {
+        database.close();
+      }
+    },
+    catch: (cause) =>
+      new StateDirectoryInspectionError({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  }).pipe(
+    Effect.catchTag("StateDirectoryInspectionError", (error) =>
+      isLegacyProjectionProjectsMissingError(error)
+        ? Effect.succeed(EMPTY_EXISTING_STATE_DIRECTORY_SUMMARY)
+        : Effect.fail(error),
+    ),
+  );
+});
+
+function choosePreferredStateDir(input: {
+  readonly primaryStateDir: string;
+  readonly legacyStateDir: string;
+  readonly primarySummary: StateDirectorySummary;
+  readonly legacySummary: StateDirectorySummary;
+}): string {
+  if (!input.primarySummary.exists && input.legacySummary.exists) {
+    return input.legacyStateDir;
+  }
+  if (!input.legacySummary.exists) {
+    return input.primaryStateDir;
+  }
+  if (input.legacySummary.activeProjectCount > input.primarySummary.activeProjectCount) {
+    return input.legacyStateDir;
+  }
+  if (input.legacySummary.activeProjectCount < input.primarySummary.activeProjectCount) {
+    return input.primaryStateDir;
+  }
+
+  if (input.legacySummary.latestProjectUpdatedAt > input.primarySummary.latestProjectUpdatedAt) {
+    return input.legacyStateDir;
+  }
+  if (input.legacySummary.latestProjectUpdatedAt < input.primarySummary.latestProjectUpdatedAt) {
+    return input.primaryStateDir;
+  }
+
+  return input.legacyStateDir;
+}
+
+const resolveStateDir = Effect.fn(function* (baseDir: ServerConfigShape["baseDir"]) {
+  const { join } = yield* Path.Path;
+  const primaryStateDir = join(baseDir, PRIMARY_STATE_DIR_NAME);
+  const legacyStateDir = join(baseDir, LEGACY_STATE_DIR_NAME);
+  const [primarySummaryResult, legacySummaryResult] = yield* Effect.all([
+    Effect.result(readStateDirectorySummary(primaryStateDir)),
+    Effect.result(readStateDirectorySummary(legacyStateDir)),
+  ]);
+
+  if (Result.isFailure(primarySummaryResult) && Result.isSuccess(legacySummaryResult)) {
+    if (legacySummaryResult.success.exists) {
+      return legacyStateDir;
+    }
+    return yield* primarySummaryResult.failure;
+  }
+  if (Result.isFailure(legacySummaryResult) && Result.isSuccess(primarySummaryResult)) {
+    if (primarySummaryResult.success.exists) {
+      return primaryStateDir;
+    }
+    return yield* legacySummaryResult.failure;
+  }
+  if (Result.isFailure(primarySummaryResult)) {
+    return yield* primarySummaryResult.failure;
+  }
+  if (Result.isFailure(legacySummaryResult)) {
+    return yield* legacySummaryResult.failure;
+  }
+
+  return choosePreferredStateDir({
+    primaryStateDir,
+    legacyStateDir,
+    primarySummary: primarySummaryResult.success,
+    legacySummary: legacySummaryResult.success,
+  });
+});
+
 export const deriveServerPaths = Effect.fn(function* (
   baseDir: ServerConfigShape["baseDir"],
-  devUrl: ServerConfigShape["devUrl"],
-): Effect.fn.Return<ServerDerivedPaths, never, Path.Path> {
+  _devUrl: ServerConfigShape["devUrl"],
+): Effect.fn.Return<
+  ServerDerivedPaths,
+  StateDirectoryInspectionError,
+  Path.Path | FileSystem.FileSystem
+> {
   const { join } = yield* Path.Path;
-  const stateDir = join(baseDir, devUrl !== undefined ? "dev" : "userdata");
+  // Older builds split local state between ~/.t3/dev and ~/.t3/userdata based
+  // on whether a dev URL was present. Prefer whichever existing state directory
+  // already carries the richer database so every startup mode sees the same
+  // projects and environment identity.
+  const stateDir = yield* resolveStateDir(baseDir);
   const dbPath = join(stateDir, "state.sqlite");
   const attachmentsDir = join(stateDir, "attachments");
   const logsDir = join(stateDir, "logs");

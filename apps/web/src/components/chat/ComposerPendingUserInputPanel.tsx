@@ -11,6 +11,7 @@ import { cn } from "~/lib/utils";
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
   respondingRequestIds: ApprovalRequestId[];
+  readOnly?: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
   onToggleOption: (questionId: string, optionLabel: string) => void;
@@ -20,6 +21,7 @@ interface PendingUserInputPanelProps {
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
   pendingUserInputs,
   respondingRequestIds,
+  readOnly = false,
   answers,
   questionIndex,
   onToggleOption,
@@ -34,6 +36,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       key={activePrompt.requestId}
       prompt={activePrompt}
       isResponding={respondingRequestIds.includes(activePrompt.requestId)}
+      readOnly={readOnly}
       answers={answers}
       questionIndex={questionIndex}
       onToggleOption={onToggleOption}
@@ -45,6 +48,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
 const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
   prompt,
   isResponding,
+  readOnly,
   answers,
   questionIndex,
   onToggleOption,
@@ -52,6 +56,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 }: {
   prompt: PendingUserInput;
   isResponding: boolean;
+  readOnly: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
   onToggleOption: (questionId: string, optionLabel: string) => void;
@@ -93,7 +98,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // outside editable fields. Multi-select prompts toggle options in place; single-
   // select prompts keep the existing auto-advance behavior.
   useEffect(() => {
-    if (!activeQuestion || isResponding) return;
+    if (!activeQuestion || isResponding || readOnly) return;
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
@@ -117,7 +122,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [activeQuestion, isResponding]);
+  }, [activeQuestion, isResponding, readOnly]);
 
   if (!activeQuestion) {
     return null;
@@ -149,14 +154,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             <button
               key={`${activeQuestion.id}:${option.label}`}
               type="button"
-              disabled={isResponding}
+              disabled={isResponding || readOnly}
               onClick={() => handleOptionSelection(activeQuestion.id, option.label)}
               className={cn(
                 "group flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-all duration-150",
                 isSelected
                   ? "border-blue-500/40 bg-blue-500/8 text-foreground"
                   : "border-transparent bg-muted/20 text-foreground/80 hover:bg-muted/40 hover:border-border/40",
-                isResponding && "opacity-50 cursor-not-allowed",
+                (isResponding || readOnly) && "opacity-50 cursor-not-allowed",
               )}
             >
               {shortcutKey !== null ? (

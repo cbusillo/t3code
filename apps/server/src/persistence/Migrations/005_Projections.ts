@@ -65,6 +65,8 @@ export default Effect.gen(function* () {
       provider_name TEXT,
       provider_session_id TEXT,
       provider_thread_id TEXT,
+      owner TEXT NOT NULL DEFAULT 'web',
+      tui_resume_command TEXT,
       active_turn_id TEXT,
       last_error TEXT,
       updated_at TEXT NOT NULL

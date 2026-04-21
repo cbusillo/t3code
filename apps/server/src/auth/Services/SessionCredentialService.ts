@@ -1,4 +1,5 @@
 import type {
+  AuthErrorCode,
   AuthClientMetadata,
   AuthClientSession,
   AuthSessionId,
@@ -40,6 +41,7 @@ export type SessionCredentialChange =
 
 export class SessionCredentialError extends Data.TaggedError("SessionCredentialError")<{
   readonly message: string;
+  readonly code?: AuthErrorCode;
   readonly cause?: unknown;
 }> {}
 

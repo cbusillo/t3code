@@ -146,6 +146,7 @@ function createEnvironmentApi() {
 
 async function mountTerminalViewport(props: {
   threadRef: ReturnType<typeof scopeThreadRef>;
+  readOnly?: boolean;
   drawerBackgroundColor?: string;
   drawerTextColor?: string;
 }) {
@@ -183,7 +184,10 @@ async function mountTerminalViewport(props: {
   );
 
   return {
-    rerender: async (nextProps: { threadRef: ReturnType<typeof scopeThreadRef> }) => {
+    rerender: async (nextProps: {
+      threadRef: ReturnType<typeof scopeThreadRef>;
+      readOnly?: boolean;
+    }) => {
       await screen.rerender(
         <TerminalViewport
           threadRef={nextProps.threadRef}
@@ -236,6 +240,41 @@ describe("TerminalViewport", () => {
     }
   });
 
+  it("recreates the terminal when read-only mode changes", async () => {
+    const environment = createEnvironmentApi();
+    environmentApiById.set("environment-a", environment);
+
+    const mounted = await mountTerminalViewport({
+      threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+      readOnly: false,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(1);
+        expect(terminalConstructorSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await mounted.rerender({
+        threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+        readOnly: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(2);
+        expect(terminalConstructorSpy).toHaveBeenCalledTimes(2);
+        expect(terminalDisposeSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(terminalConstructorSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          disableStdin: true,
+        }),
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
   it("reopens the terminal when the scoped thread reference changes", async () => {
     const environmentA = createEnvironmentApi();
     const environmentB = createEnvironmentApi();
@@ -259,6 +298,29 @@ describe("TerminalViewport", () => {
         expect(environmentB.terminal.open).toHaveBeenCalledTimes(1);
       });
       expect(terminalDisposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("disables stdin when mounted in read-only mode", async () => {
+    const environment = createEnvironmentApi();
+    environmentApiById.set("environment-a", environment);
+
+    const mounted = await mountTerminalViewport({
+      threadRef: scopeThreadRef("environment-a" as never, THREAD_ID),
+      readOnly: true,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(environment.terminal.open).toHaveBeenCalledTimes(1);
+        expect(terminalConstructorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            disableStdin: true,
+          }),
+        );
+      });
     } finally {
       await mounted.cleanup();
     }

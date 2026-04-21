@@ -1,3 +1,5 @@
+import http from "node:http";
+import https from "node:https";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
@@ -11,6 +13,19 @@ const configuredHttpUrl = process.env.VITE_HTTP_URL?.trim();
 const configuredWsUrl = process.env.VITE_WS_URL?.trim();
 const sourcemapEnv = process.env.T3CODE_WEB_SOURCEMAP?.trim().toLowerCase();
 
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
+function normalizeHostname(hostname: string): string {
+  return hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+}
+
 const buildSourcemap =
   sourcemapEnv === "0" || sourcemapEnv === "false"
     ? false
@@ -18,7 +33,9 @@ const buildSourcemap =
       ? "hidden"
       : true;
 
-function resolveDevProxyTarget(wsUrl: string | undefined): string | undefined {
+function resolveDevProxyTarget(
+  wsUrl: string | undefined,
+): { target: string; agent?: http.Agent | https.Agent } | undefined {
   if (!wsUrl) {
     return undefined;
   }
@@ -33,7 +50,23 @@ function resolveDevProxyTarget(wsUrl: string | undefined): string | undefined {
     url.pathname = "";
     url.search = "";
     url.hash = "";
-    return url.toString();
+
+    const target = url.toString();
+    if (!isLoopbackHostname(url.hostname)) {
+      return { target };
+    }
+
+    const normalizedHostname = normalizeHostname(url.hostname);
+    if (normalizedHostname !== "localhost") {
+      return { target };
+    }
+
+    const agent =
+      url.protocol === "https:"
+        ? new https.Agent({ autoSelectFamily: true })
+        : new http.Agent({ autoSelectFamily: true });
+
+    return { target, agent };
   } catch {
     return undefined;
   }
@@ -75,15 +108,18 @@ export default defineConfig({
       ? {
           proxy: {
             "/.well-known": {
-              target: devProxyTarget,
+              target: devProxyTarget.target,
+              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
               changeOrigin: true,
             },
             "/api": {
-              target: devProxyTarget,
+              target: devProxyTarget.target,
+              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
               changeOrigin: true,
             },
             "/attachments": {
-              target: devProxyTarget,
+              target: devProxyTarget.target,
+              ...(devProxyTarget.agent ? { agent: devProxyTarget.agent } : {}),
               changeOrigin: true,
             },
           },

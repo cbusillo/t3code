@@ -5,6 +5,7 @@ import type {
   OrchestrationProposedPlanId,
   RepositoryIdentity,
   OrchestrationSessionStatus,
+  OrchestrationSessionOwner,
   OrchestrationThreadActivity,
   ProjectScript as ContractProjectScript,
   ThreadId,
@@ -160,6 +161,10 @@ export interface SidebarThreadSummary {
 export interface ThreadSession {
   provider: ProviderKind;
   status: SessionPhase | "error" | "closed";
+  ownership?: {
+    owner: OrchestrationSessionOwner;
+    tuiResumeCommand: string | null;
+  };
   activeTurnId?: TurnId | undefined;
   createdAt: string;
   updatedAt: string;

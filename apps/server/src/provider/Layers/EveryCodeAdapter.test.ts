@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ApprovalRequestId, ThreadId } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, it } from "@effect/vitest";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 
 import { Effect, Fiber, Layer, Stream } from "effect";
 
@@ -37,6 +37,7 @@ vi.mock("../appServerClient.ts", async () => {
     readonly notifications: Array<{ method: string; params: unknown }> = [];
     readonly responses: Array<{ id: string | number; response: unknown }> = [];
     readonly closeCalls: string[] = [];
+    readonly config: unknown;
     readonly requestHandler = mockAppServer.handlers.shift() ?? (async () => undefined);
     closed = false;
 
@@ -58,8 +59,9 @@ vi.mock("../appServerClient.ts", async () => {
       this.closed = true;
     }
 
-    constructor() {
+    constructor(config?: unknown) {
       super();
+      this.config = config;
       mockAppServer.instances.push(this as never);
     }
   }
@@ -135,6 +137,78 @@ function enqueueHappyPathSession() {
 }
 
 testLayer("EveryCodeAdapterLive", (it) => {
+  it.effect("updates native thread ownership through the app-server API", () =>
+    Effect.gen(function* () {
+      mockAppServer.handlers.push(async (_client, method, params) => {
+        switch (method) {
+          case "initialize":
+            return {};
+          case "thread/ownership/set":
+            expect(params).toEqual({
+              threadId: "conv-ownership",
+              owner: "tui",
+            });
+            return {
+              thread: {
+                ownership: {
+                  owner: "tui",
+                  tuiResumeCommand: "code resume conv-ownership",
+                },
+              },
+            };
+          default:
+            throw new Error(`Unexpected mock request: ${method}`);
+        }
+      });
+
+      const adapter = yield* EveryCodeAdapter;
+      const ownership = yield* adapter.setThreadOwnership({
+        threadId: asThreadId("thread-ownership"),
+        conversationId: "conv-ownership",
+        owner: "tui",
+      });
+
+      expect(ownership).toEqual({
+        owner: "tui",
+        tuiResumeCommand: "code resume conv-ownership",
+      });
+    }),
+  );
+
+  it.effect("launches a cold ownership update client in the provided workspace cwd", () =>
+    Effect.gen(function* () {
+      mockAppServer.handlers.push(async (_client, method, _params) => {
+        switch (method) {
+          case "initialize":
+            return {};
+          case "thread/ownership/set":
+            return {
+              thread: {
+                ownership: {
+                  owner: "web",
+                  tuiResumeCommand: "code resume conv-ownership",
+                },
+              },
+            };
+          default:
+            throw new Error(`Unexpected mock request: ${method}`);
+        }
+      });
+
+      const adapter = yield* EveryCodeAdapter;
+      yield* adapter.setThreadOwnership({
+        threadId: asThreadId("thread-ownership"),
+        conversationId: "conv-ownership",
+        owner: "web",
+        cwd: "/tmp/every-code-worktree",
+      });
+
+      const client = mockAppServer.instances[0] as { config?: { cwd?: string } } | undefined;
+      assert.ok(client);
+      assert.equal(client.config?.cwd, "/tmp/every-code-worktree");
+    }),
+  );
+
   it.effect("omits unset effort when sending a default turn", () =>
     Effect.gen(function* () {
       enqueueHappyPathSession();

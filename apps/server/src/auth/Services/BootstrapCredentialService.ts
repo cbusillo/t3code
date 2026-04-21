@@ -1,4 +1,4 @@
-import type { AuthPairingLink, ServerAuthBootstrapMethod } from "@t3tools/contracts";
+import type { AuthErrorCode, AuthPairingLink, ServerAuthBootstrapMethod } from "@t3tools/contracts";
 import { Data, DateTime, Duration, Context } from "effect";
 import type { Effect, Stream } from "effect";
 
@@ -15,6 +15,7 @@ export interface BootstrapGrant {
 export class BootstrapCredentialError extends Data.TaggedError("BootstrapCredentialError")<{
   readonly message: string;
   readonly status?: 401 | 500;
+  readonly code?: AuthErrorCode;
   readonly cause?: unknown;
 }> {}
 

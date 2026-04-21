@@ -2,6 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime";
 import { ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 const SHARED_THREAD_ID = ThreadId.make("thread-shared");
@@ -455,6 +456,30 @@ describe("GitActionsControl thread-scoped progress toast", () => {
 
       expect(setDraftThreadContextSpy).not.toHaveBeenCalled();
       expect(setThreadBranchSpy).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
+
+  it("disables git controls in read-only mode", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await render(
+      <GitActionsControl
+        gitCwd={GIT_CWD}
+        activeThreadRef={scopeThreadRef(ENVIRONMENT_A, SHARED_THREAD_ID)}
+        disabled
+        disabledReason="This thread is currently owned by the TUI. Take over in web to edit here."
+      />,
+      {
+        container: host,
+      },
+    );
+
+    try {
+      const menuTrigger = page.getByLabelText("Git action options");
+      await expect.element(menuTrigger).toBeDisabled();
     } finally {
       await screen.unmount();
       host.remove();

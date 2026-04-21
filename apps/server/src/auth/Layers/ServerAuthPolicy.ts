@@ -31,8 +31,7 @@ export const makeServerAuthPolicy = Effect.gen(function* () {
     bootstrapMethods,
     sessionMethods: ["browser-session-cookie", "bearer-session-token"],
     sessionCookieName: resolveSessionCookieName({
-      mode: config.mode,
-      port: config.port,
+      stateDir: config.stateDir,
     }),
   };
 

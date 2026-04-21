@@ -43,6 +43,10 @@ import { ServerSettingsService } from "../src/serverSettings.ts";
 import { makeProviderServiceLive } from "../src/provider/Layers/ProviderService.ts";
 import { makeCodexAdapterLive } from "../src/provider/Layers/CodexAdapter.ts";
 import { CodexAdapter } from "../src/provider/Services/CodexAdapter.ts";
+import {
+  EveryCodeAdapter,
+  type EveryCodeAdapterShape,
+} from "../src/provider/Services/EveryCodeAdapter.ts";
 import { ProviderService } from "../src/provider/Services/ProviderService.ts";
 import { AnalyticsService } from "../src/telemetry/Services/AnalyticsService.ts";
 import { CheckpointReactorLive } from "../src/orchestration/Layers/CheckpointReactor.ts";
@@ -315,8 +319,30 @@ export const makeOrchestrationIntegrationHarness = (
       generateBranchName: () => Effect.succeed({ branch: "update" }),
       generateThreadTitle: () => Effect.succeed({ title: "New thread" }),
     } as unknown as TextGenerationShape);
+    const everyCodeAdapterLayer = Layer.succeed(EveryCodeAdapter, {
+      provider: "everyCode",
+      capabilities: { sessionModelSwitch: "in-session" },
+      startSession: () => Effect.die("startSession should not be called in this test"),
+      sendTurn: () => Effect.die("sendTurn should not be called in this test"),
+      interruptTurn: () => Effect.die("interruptTurn should not be called in this test"),
+      respondToRequest: () => Effect.die("respondToRequest should not be called in this test"),
+      respondToUserInput: () => Effect.die("respondToUserInput should not be called in this test"),
+      stopSession: () => Effect.die("stopSession should not be called in this test"),
+      setThreadOwnership: (input) =>
+        Effect.succeed({
+          owner: input.owner,
+          tuiResumeCommand: `code resume ${input.conversationId}`,
+        }),
+      listSessions: () => Effect.succeed([]),
+      hasSession: () => Effect.succeed(false),
+      readThread: () => Effect.die("readThread should not be called in this test"),
+      rollbackThread: () => Effect.die("rollbackThread should not be called in this test"),
+      stopAll: () => Effect.void,
+      streamEvents: Stream.empty,
+    } satisfies EveryCodeAdapterShape);
     const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
+      Layer.provideMerge(everyCodeAdapterLayer),
       Layer.provideMerge(gitCoreLayer),
       Layer.provideMerge(textGenerationLayer),
       Layer.provideMerge(serverSettingsLayer),

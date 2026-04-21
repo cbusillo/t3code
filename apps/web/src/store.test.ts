@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  type OrchestrationShellSnapshot,
   ProjectId,
   ThreadId,
   TurnId,
@@ -17,6 +18,8 @@ import {
   applyOrchestrationEvents,
   selectEnvironmentState,
   selectProjectsAcrossEnvironments,
+  syncServerShellSnapshot,
+  syncServerThreadDetail,
   selectThreadByRef,
   selectThreadExistsByRef,
   setThreadBranch,
@@ -216,6 +219,149 @@ function projectsOf(state: AppState) {
 
 function threadsOf(state: AppState) {
   return selectThreadsAcrossEnvironments(state);
+}
+
+function makeActivity(overrides: {
+  id: string;
+  kind?: string;
+  summary?: string;
+  tone?: "info" | "tool" | "approval" | "error";
+  payload?: unknown;
+  createdAt?: string;
+}) {
+  return {
+    id: EventId.make(overrides.id),
+    createdAt: overrides.createdAt ?? "2026-02-13T00:00:00.000Z",
+    tone: overrides.tone ?? "info",
+    kind: overrides.kind ?? "runtime.info",
+    summary: overrides.summary ?? "Activity",
+    payload: overrides.payload ?? {},
+    turnId: null,
+  };
+}
+
+function makeOrchestrationThreadFromThread(thread: Thread) {
+  return {
+    id: thread.id,
+    projectId: thread.projectId,
+    title: thread.title,
+    modelSelection: thread.modelSelection,
+    runtimeMode: thread.runtimeMode,
+    interactionMode: thread.interactionMode,
+    session: thread.session
+      ? {
+          threadId: thread.id,
+          providerName: thread.session.provider,
+          status: thread.session.status,
+          runtimeMode: thread.runtimeMode,
+          activeTurnId: thread.session.activeTurnId,
+          lastError: thread.session.lastError ?? null,
+          updatedAt: thread.session.updatedAt,
+        }
+      : null,
+    messages: thread.messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      attachments: message.attachments ?? [],
+      turnId: message.turnId ?? null,
+      streaming: message.streaming,
+      createdAt: message.createdAt,
+      updatedAt: message.completedAt ?? message.createdAt,
+      completedAt: message.completedAt,
+    })),
+    proposedPlans: thread.proposedPlans,
+    createdAt: thread.createdAt,
+    archivedAt: thread.archivedAt,
+    deletedAt: null,
+    updatedAt: thread.updatedAt,
+    latestTurn: thread.latestTurn,
+    branch: thread.branch,
+    worktreePath: thread.worktreePath,
+    checkpoints: [],
+    activities: thread.activities,
+  };
+}
+
+function makeShellSnapshotFromThread(
+  thread: Thread,
+  overrides: Partial<OrchestrationShellSnapshot["threads"][number]> = {},
+): OrchestrationShellSnapshot {
+  const threadUpdatedAt = thread.updatedAt ?? thread.createdAt;
+
+  return {
+    snapshotSequence: 1,
+    updatedAt: threadUpdatedAt,
+    projects: [
+      {
+        id: thread.projectId,
+        title: "Project",
+        workspaceRoot: "/tmp/project",
+        repositoryIdentity: null,
+        defaultModelSelection: thread.modelSelection,
+        scripts: [],
+        createdAt: "2026-02-13T00:00:00.000Z",
+        updatedAt: "2026-02-13T00:00:00.000Z",
+      },
+    ],
+    threads: [
+      {
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        branch: thread.branch,
+        worktreePath: thread.worktreePath,
+        latestTurn: thread.latestTurn,
+        createdAt: thread.createdAt,
+        updatedAt: threadUpdatedAt,
+        archivedAt: thread.archivedAt,
+        session: thread.session
+          ? {
+              threadId: thread.id,
+              providerName: thread.session.provider,
+              status: thread.session.orchestrationStatus,
+              runtimeMode: thread.runtimeMode,
+              activeTurnId: thread.session.activeTurnId ?? null,
+              lastError: thread.session.lastError ?? null,
+              updatedAt: thread.session.updatedAt,
+            }
+          : null,
+        latestUserMessageAt: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        ...overrides,
+      },
+    ],
+  };
+}
+
+function makeSidebarSummaryFromThread(
+  thread: Thread,
+  overrides: Partial<EnvironmentState["sidebarThreadSummaryById"][ThreadId]> = {},
+): EnvironmentState["sidebarThreadSummaryById"][ThreadId] {
+  return {
+    id: thread.id,
+    environmentId: thread.environmentId,
+    projectId: thread.projectId,
+    title: thread.title,
+    interactionMode: thread.interactionMode,
+    session: thread.session,
+    createdAt: thread.createdAt,
+    archivedAt: thread.archivedAt,
+    updatedAt: thread.updatedAt,
+    latestTurn: thread.latestTurn,
+    branch: thread.branch,
+    worktreePath: thread.worktreePath,
+    latestUserMessageAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    ...overrides,
+  };
 }
 
 function makeEvent<T extends OrchestrationEvent["type"]>(
@@ -716,6 +862,10 @@ describe("incremental orchestration updates", () => {
               status: "running",
               providerName: "codex",
               runtimeMode: "full-access",
+              ownership: {
+                owner: "web",
+                tuiResumeCommand: null,
+              },
               activeTurnId: TurnId.make("turn-1"),
               lastError: null,
               updatedAt: "2026-02-27T00:00:02.000Z",
@@ -742,8 +892,45 @@ describe("incremental orchestration updates", () => {
     );
 
     expect(threadsOf(next)[0]?.session?.status).toBe("running");
+    expect(threadsOf(next)[0]?.session?.ownership).toEqual({
+      owner: "web",
+      tuiResumeCommand: null,
+    });
     expect(threadsOf(next)[0]?.latestTurn?.state).toBe("completed");
     expect(threadsOf(next)[0]?.messages).toHaveLength(1);
+  });
+
+  it("strips managed handoff preambles from visible assistant messages", () => {
+    const thread = makeThread({
+      messages: [
+        {
+          id: MessageId.make("assistant-1"),
+          role: "assistant",
+          text: "Context: compacted handoff\n\n== System Status ==\nmode: owner\n\n",
+          turnId: TurnId.make("turn-1"),
+          createdAt: "2026-02-27T00:00:00.000Z",
+          streaming: true,
+        },
+      ],
+    });
+    const state = makeState(thread);
+
+    const next = applyOrchestrationEvent(
+      state,
+      makeEvent("thread.message-sent", {
+        threadId: thread.id,
+        messageId: MessageId.make("assistant-1"),
+        role: "assistant",
+        text: "Visible answer.",
+        turnId: TurnId.make("turn-1"),
+        streaming: false,
+        createdAt: "2026-02-27T00:00:01.000Z",
+        updatedAt: "2026-02-27T00:00:01.000Z",
+      }),
+      localEnvironmentId,
+    );
+
+    expect(threadsOf(next)[0]?.messages[0]?.text).toBe("Visible answer.");
   });
 
   it("does not regress latestTurn when an older turn diff completes late", () => {
@@ -1013,5 +1200,1245 @@ describe("incremental orchestration updates", () => {
       state: "running",
     });
     expect(threadsOf(next)[0]?.latestTurn?.sourceProposedPlan).toBeUndefined();
+  });
+
+  it("refreshes sidebar pending approval state from thread detail activities", () => {
+    const thread = makeThread({
+      activities: [
+        makeActivity({
+          id: "approval-requested",
+          kind: "approval.requested",
+          tone: "approval",
+          summary: "Command approval requested",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+          },
+        }),
+        makeActivity({
+          id: "approval-resolved",
+          kind: "approval.resolved",
+          tone: "approval",
+          summary: "Approval resolved",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+            decision: "accept",
+          },
+          createdAt: "2026-02-13T00:00:01.000Z",
+        }),
+      ],
+    });
+    const baseState = makeState(thread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread, {
+          hasPendingApprovals: true,
+        }),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(thread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[thread.id]?.hasPendingApprovals,
+    ).toBe(false);
+  });
+
+  it("does not let an older detail snapshot overwrite a newer sidebar summary", () => {
+    const thread = makeThread({
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      activities: [
+        makeActivity({
+          id: "approval-requested",
+          kind: "approval.requested",
+          tone: "approval",
+          summary: "Command approval requested",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+          },
+        }),
+        makeActivity({
+          id: "approval-resolved",
+          kind: "approval.resolved",
+          tone: "approval",
+          summary: "Approval resolved",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+            decision: "accept",
+          },
+          createdAt: "2026-02-13T00:00:01.000Z",
+        }),
+      ],
+    });
+    const baseState = makeState(thread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread, {
+          updatedAt: "2026-02-13T00:00:03.000Z",
+          hasPendingApprovals: true,
+        }),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(thread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[thread.id]?.hasPendingApprovals,
+    ).toBe(true);
+    expect(localEnvironmentStateOf(next).sidebarThreadSummaryById[thread.id]?.updatedAt).toBe(
+      "2026-02-13T00:00:03.000Z",
+    );
+  });
+
+  it("ignores stale detail snapshots before mutating thread slices", () => {
+    const staleThread = makeThread({
+      id: ThreadId.make("thread-stale-detail-body"),
+      title: "Older title",
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      messages: [
+        {
+          id: MessageId.make("message-old"),
+          role: "assistant",
+          text: "old body",
+          createdAt: "2026-02-13T00:00:01.000Z",
+          streaming: false,
+        },
+      ],
+      proposedPlans: [
+        {
+          id: "plan-old",
+          turnId: null,
+          planMarkdown: "old plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+      ],
+    });
+    const currentThread = makeThread({
+      ...staleThread,
+      title: "Newer title",
+      updatedAt: "2026-02-13T00:00:03.000Z",
+      messages: [
+        {
+          id: MessageId.make("message-new"),
+          role: "assistant",
+          text: "new body",
+          createdAt: "2026-02-13T00:00:03.000Z",
+          streaming: false,
+        },
+      ],
+      proposedPlans: [
+        {
+          id: "plan-new",
+          turnId: null,
+          planMarkdown: "new plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:03.000Z",
+          updatedAt: "2026-02-13T00:00:03.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(currentThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: currentThread.environmentId,
+      sidebarThreadSummaryById: {
+        [currentThread.id]: makeSidebarSummaryFromThread(currentThread),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(staleThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      currentThread.environmentId,
+    );
+
+    const nextThread = threadsOf(next).find((thread) => thread.id === currentThread.id);
+    expect(nextThread?.title).toBe("Newer title");
+    expect(nextThread?.messages.map((message) => message.id)).toEqual([
+      MessageId.make("message-new"),
+    ]);
+    expect(nextThread?.proposedPlans.map((plan) => plan.id)).toEqual(["plan-new"]);
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[currentThread.id]?.updatedAt,
+    ).toBe("2026-02-13T00:00:03.000Z");
+  });
+
+  it("does not let an older shell snapshot restore stale pending approvals", () => {
+    const thread = makeThread({
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      activities: [
+        makeActivity({
+          id: "approval-requested",
+          kind: "approval.requested",
+          tone: "approval",
+          summary: "Command approval requested",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+          },
+        }),
+        makeActivity({
+          id: "approval-resolved",
+          kind: "approval.resolved",
+          tone: "approval",
+          summary: "Approval resolved",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+            decision: "accept",
+          },
+          createdAt: "2026-02-13T00:00:01.000Z",
+        }),
+      ],
+    });
+    const baseState = makeState(thread);
+    const staleShellState = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread, {
+          hasPendingApprovals: true,
+        }),
+      },
+    });
+
+    const afterDetail = syncServerThreadDetail(
+      staleShellState,
+      makeOrchestrationThreadFromThread(thread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      thread.environmentId,
+    );
+    const afterStaleShellRefresh = syncServerShellSnapshot(
+      afterDetail,
+      makeShellSnapshotFromThread(
+        {
+          ...thread,
+          updatedAt: "2026-02-13T00:00:01.000Z",
+        },
+        {
+          updatedAt: "2026-02-13T00:00:01.000Z",
+          hasPendingApprovals: true,
+        },
+      ),
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterStaleShellRefresh).sidebarThreadSummaryById[thread.id]
+        ?.hasPendingApprovals,
+    ).toBe(false);
+    expect(
+      localEnvironmentStateOf(afterStaleShellRefresh).sidebarThreadSummaryById[thread.id]?.title,
+    ).toBe(thread.title);
+  });
+
+  it("does not rewind sidebar metadata when an older shell snapshot arrives", () => {
+    const thread = makeThread({
+      title: "Current thread title",
+      updatedAt: "2026-02-13T00:00:03.000Z",
+    });
+    const baseState = makeState(thread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread),
+      },
+    });
+
+    const next = syncServerShellSnapshot(
+      state,
+      makeShellSnapshotFromThread(
+        {
+          ...thread,
+          title: "Older shell title",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+        {
+          title: "Older shell title",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+      ),
+      thread.environmentId,
+    );
+
+    expect(localEnvironmentStateOf(next).sidebarThreadSummaryById[thread.id]?.title).toBe(
+      "Current thread title",
+    );
+    expect(localEnvironmentStateOf(next).threadShellById[thread.id]?.title).toBe(
+      "Current thread title",
+    );
+    expect(localEnvironmentStateOf(next).threadIdsByProjectId[thread.projectId]).toEqual([
+      thread.id,
+    ]);
+  });
+
+  it("lets a same-age shell snapshot clear stale sidebar badges", () => {
+    const thread = makeThread({
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "ready",
+        orchestrationStatus: "ready",
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-plan"),
+        state: "completed",
+        requestedAt: "2026-02-13T00:00:00.000Z",
+        startedAt: "2026-02-13T00:00:00.000Z",
+        completedAt: "2026-02-13T00:00:02.000Z",
+        assistantMessageId: null,
+      },
+      proposedPlans: [
+        {
+          id: "plan-1",
+          turnId: TurnId.make("turn-plan"),
+          planMarkdown: "Ship the sidebar fix",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(thread);
+    const staleShellState = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread, {
+          hasPendingApprovals: true,
+        }),
+      },
+    });
+
+    const afterSameAgeShellRefresh = syncServerShellSnapshot(
+      staleShellState,
+      makeShellSnapshotFromThread(thread, {
+        hasPendingApprovals: false,
+      }),
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSameAgeShellRefresh).sidebarThreadSummaryById[thread.id]
+        ?.hasPendingApprovals,
+    ).toBe(false);
+  });
+
+  it("preserves a detail-derived plan-ready badge across an equal-age shell refresh", () => {
+    const thread = makeThread({
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "ready",
+        orchestrationStatus: "ready",
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-plan"),
+        state: "completed",
+        requestedAt: "2026-02-13T00:00:00.000Z",
+        startedAt: "2026-02-13T00:00:00.000Z",
+        completedAt: "2026-02-13T00:00:02.000Z",
+        assistantMessageId: null,
+      },
+      proposedPlans: [
+        {
+          id: "plan-1",
+          turnId: TurnId.make("turn-plan"),
+          planMarkdown: "Ship the sidebar fix",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(thread);
+    const detailState = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread),
+      },
+    });
+
+    const afterDetail = syncServerThreadDetail(
+      detailState,
+      makeOrchestrationThreadFromThread(thread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterDetail).sidebarThreadSummaryById[thread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+
+    const afterSameAgeShellRefresh = syncServerShellSnapshot(
+      afterDetail,
+      makeShellSnapshotFromThread(thread, {
+        hasActionableProposedPlan: false,
+      }),
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSameAgeShellRefresh).sidebarThreadSummaryById[thread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("preserves detail-derived approval and input badges across an equal-age shell refresh", () => {
+    const thread = makeThread({
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      activities: [
+        makeActivity({
+          id: "approval-requested",
+          kind: "approval.requested",
+          tone: "approval",
+          summary: "Command approval requested",
+          payload: {
+            requestId: "approval-1",
+            requestKind: "command",
+            requestType: "command_execution_approval",
+          },
+        }),
+        makeActivity({
+          id: "user-input-requested",
+          kind: "user-input.requested",
+          summary: "User input requested",
+          payload: {
+            requestId: "user-input-1",
+            questions: [
+              {
+                id: "sandbox_mode",
+                header: "Sandbox",
+                question: "Which mode should be used?",
+                options: [
+                  {
+                    label: "workspace-write",
+                    description: "Allow workspace writes only",
+                  },
+                ],
+                multiSelect: false,
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    const baseState = makeState(thread);
+    const detailState = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread),
+      },
+    });
+
+    const afterDetail = syncServerThreadDetail(
+      detailState,
+      makeOrchestrationThreadFromThread(thread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      thread.environmentId,
+    );
+
+    expect(localEnvironmentStateOf(afterDetail).sidebarThreadSummaryById[thread.id]).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+    });
+
+    const afterSameAgeShellRefresh = syncServerShellSnapshot(
+      afterDetail,
+      makeShellSnapshotFromThread(thread, {
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+      }),
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSameAgeShellRefresh).sidebarThreadSummaryById[thread.id],
+    ).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+    });
+  });
+
+  it("lets an equal-age shell refresh clear a stale actionable badge when detail has no evidence", () => {
+    const thread = makeThread({
+      id: ThreadId.make("thread-shell-clears-actionable"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: ThreadId.make("thread-source-missing-shell-clear"),
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const baseState = makeState(thread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: thread.environmentId,
+      sidebarThreadSummaryById: {
+        [thread.id]: makeSidebarSummaryFromThread(thread, {
+          hasActionableProposedPlan: true,
+        }),
+      },
+    });
+
+    const next = syncServerShellSnapshot(
+      state,
+      makeShellSnapshotFromThread(thread, {
+        hasActionableProposedPlan: false,
+      }),
+      thread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[thread.id]?.hasActionableProposedPlan,
+    ).toBe(false);
+  });
+
+  it("rebuilds thread ordering from the shell snapshot order", () => {
+    const firstThread = makeThread({
+      id: ThreadId.make("thread-order-first"),
+      title: "First",
+      updatedAt: "2026-02-13T00:00:01.000Z",
+    });
+    const secondThread = makeThread({
+      id: ThreadId.make("thread-order-second"),
+      title: "Second",
+      updatedAt: "2026-02-13T00:00:02.000Z",
+    });
+    const initialState = makeEmptyState({
+      activeEnvironmentId: localEnvironmentId,
+      projectIds: [firstThread.projectId],
+      projectById: {
+        [firstThread.projectId]: {
+          id: firstThread.projectId,
+          environmentId: localEnvironmentId,
+          name: "Project",
+          cwd: "/tmp/project",
+          defaultModelSelection: firstThread.modelSelection,
+          createdAt: "2026-02-13T00:00:00.000Z",
+          updatedAt: "2026-02-13T00:00:00.000Z",
+          scripts: [],
+        },
+      },
+      threadIds: [firstThread.id, secondThread.id],
+      threadIdsByProjectId: {
+        [firstThread.projectId]: [firstThread.id, secondThread.id],
+      },
+      threadShellById: {
+        [firstThread.id]: {
+          id: firstThread.id,
+          environmentId: firstThread.environmentId,
+          codexThreadId: firstThread.codexThreadId,
+          projectId: firstThread.projectId,
+          title: firstThread.title,
+          modelSelection: firstThread.modelSelection,
+          runtimeMode: firstThread.runtimeMode,
+          interactionMode: firstThread.interactionMode,
+          error: firstThread.error,
+          createdAt: firstThread.createdAt,
+          archivedAt: firstThread.archivedAt,
+          updatedAt: firstThread.updatedAt,
+          branch: firstThread.branch,
+          worktreePath: firstThread.worktreePath,
+        },
+        [secondThread.id]: {
+          id: secondThread.id,
+          environmentId: secondThread.environmentId,
+          codexThreadId: secondThread.codexThreadId,
+          projectId: secondThread.projectId,
+          title: secondThread.title,
+          modelSelection: secondThread.modelSelection,
+          runtimeMode: secondThread.runtimeMode,
+          interactionMode: secondThread.interactionMode,
+          error: secondThread.error,
+          createdAt: secondThread.createdAt,
+          archivedAt: secondThread.archivedAt,
+          updatedAt: secondThread.updatedAt,
+          branch: secondThread.branch,
+          worktreePath: secondThread.worktreePath,
+        },
+      },
+      sidebarThreadSummaryById: {
+        [firstThread.id]: makeSidebarSummaryFromThread(firstThread),
+        [secondThread.id]: makeSidebarSummaryFromThread(secondThread),
+      },
+    });
+    const secondThreadShell = makeShellSnapshotFromThread(secondThread).threads[0]!;
+    const firstThreadShell = makeShellSnapshotFromThread(firstThread).threads[0]!;
+
+    const next = syncServerShellSnapshot(
+      initialState,
+      {
+        snapshotSequence: 1,
+        updatedAt: "2026-02-13T00:00:02.000Z",
+        projects: [
+          {
+            id: firstThread.projectId,
+            title: "Project",
+            workspaceRoot: "/tmp/project",
+            repositoryIdentity: null,
+            defaultModelSelection: firstThread.modelSelection,
+            scripts: [],
+            createdAt: "2026-02-13T00:00:00.000Z",
+            updatedAt: "2026-02-13T00:00:00.000Z",
+          },
+        ],
+        threads: [secondThreadShell, firstThreadShell],
+      },
+      localEnvironmentId,
+    );
+
+    expect(localEnvironmentStateOf(next).threadIds).toEqual([secondThread.id, firstThread.id]);
+    expect(localEnvironmentStateOf(next).threadIdsByProjectId[firstThread.projectId]).toEqual([
+      secondThread.id,
+      firstThread.id,
+    ]);
+  });
+
+  it("ignores stale shell rows when rebuilding thread ordering", () => {
+    const firstThread = makeThread({
+      id: ThreadId.make("thread-order-stale-first"),
+      title: "First",
+      updatedAt: "2026-02-13T00:00:03.000Z",
+    });
+    const secondThread = makeThread({
+      id: ThreadId.make("thread-order-stale-second"),
+      title: "Second",
+      updatedAt: "2026-02-13T00:00:02.000Z",
+    });
+    const initialState = makeEmptyState({
+      activeEnvironmentId: localEnvironmentId,
+      projectIds: [firstThread.projectId],
+      projectById: {
+        [firstThread.projectId]: {
+          id: firstThread.projectId,
+          environmentId: localEnvironmentId,
+          name: "Project",
+          cwd: "/tmp/project",
+          defaultModelSelection: firstThread.modelSelection,
+          createdAt: "2026-02-13T00:00:00.000Z",
+          updatedAt: "2026-02-13T00:00:00.000Z",
+          scripts: [],
+        },
+      },
+      threadIds: [firstThread.id, secondThread.id],
+      threadIdsByProjectId: {
+        [firstThread.projectId]: [firstThread.id, secondThread.id],
+      },
+      threadShellById: {
+        [firstThread.id]: {
+          id: firstThread.id,
+          environmentId: firstThread.environmentId,
+          codexThreadId: firstThread.codexThreadId,
+          projectId: firstThread.projectId,
+          title: firstThread.title,
+          modelSelection: firstThread.modelSelection,
+          runtimeMode: firstThread.runtimeMode,
+          interactionMode: firstThread.interactionMode,
+          error: firstThread.error,
+          createdAt: firstThread.createdAt,
+          archivedAt: firstThread.archivedAt,
+          updatedAt: firstThread.updatedAt,
+          branch: firstThread.branch,
+          worktreePath: firstThread.worktreePath,
+        },
+        [secondThread.id]: {
+          id: secondThread.id,
+          environmentId: secondThread.environmentId,
+          codexThreadId: secondThread.codexThreadId,
+          projectId: secondThread.projectId,
+          title: secondThread.title,
+          modelSelection: secondThread.modelSelection,
+          runtimeMode: secondThread.runtimeMode,
+          interactionMode: secondThread.interactionMode,
+          error: secondThread.error,
+          createdAt: secondThread.createdAt,
+          archivedAt: secondThread.archivedAt,
+          updatedAt: secondThread.updatedAt,
+          branch: secondThread.branch,
+          worktreePath: secondThread.worktreePath,
+        },
+      },
+      sidebarThreadSummaryById: {
+        [firstThread.id]: makeSidebarSummaryFromThread(firstThread),
+        [secondThread.id]: makeSidebarSummaryFromThread(secondThread),
+      },
+    });
+    const staleFirstThreadShell = {
+      ...makeShellSnapshotFromThread(firstThread).threads[0]!,
+      updatedAt: "2026-02-13T00:00:01.000Z",
+    };
+    const secondThreadShell = makeShellSnapshotFromThread(secondThread).threads[0]!;
+
+    const next = syncServerShellSnapshot(
+      initialState,
+      {
+        snapshotSequence: 1,
+        updatedAt: "2026-02-13T00:00:02.000Z",
+        projects: [
+          {
+            id: firstThread.projectId,
+            title: "Project",
+            workspaceRoot: "/tmp/project",
+            repositoryIdentity: null,
+            defaultModelSelection: firstThread.modelSelection,
+            scripts: [],
+            createdAt: "2026-02-13T00:00:00.000Z",
+            updatedAt: "2026-02-13T00:00:00.000Z",
+          },
+        ],
+        threads: [secondThreadShell, staleFirstThreadShell],
+      },
+      localEnvironmentId,
+    );
+
+    expect(localEnvironmentStateOf(next).threadIds).toEqual([secondThread.id, firstThread.id]);
+    expect(localEnvironmentStateOf(next).threadIdsByProjectId[firstThread.projectId]).toEqual([
+      secondThread.id,
+      firstThread.id,
+    ]);
+  });
+
+  it("resolves actionable plan badges from source plans on other threads", () => {
+    const sourceThread = makeThread({
+      id: ThreadId.make("thread-source"),
+      proposedPlans: [
+        {
+          id: "plan-source",
+          turnId: TurnId.make("turn-source"),
+          planMarkdown: "Use the source thread plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:00.000Z",
+          updatedAt: "2026-02-13T00:00:01.000Z",
+        },
+      ],
+    });
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: sourceThread.id,
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const baseState = makeState(sourceThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        ...localEnvironmentStateOf(baseState).sidebarThreadSummaryById,
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("falls back to local proposed plans when source thread detail is missing", () => {
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-missing-source"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: ThreadId.make("thread-source-missing"),
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [
+        {
+          id: "plan-local",
+          turnId: TurnId.make("turn-impl"),
+          planMarkdown: "Use the local fallback plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:02.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(targetThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("defers clearing a cross-thread plan-ready badge until the source plan is loaded", () => {
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-deferred-source"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: ThreadId.make("thread-source-deferred"),
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const baseState = makeState(targetThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread, {
+          hasActionableProposedPlan: true,
+        }),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("defers clearing when the source thread is present only via shell state", () => {
+    const sourceThread = makeThread({
+      id: ThreadId.make("thread-source-shell-only"),
+      updatedAt: "2026-02-13T00:00:01.000Z",
+    });
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-shell-only-source"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: sourceThread.id,
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const baseState = makeState(targetThread);
+    const previousEnvironmentState = localEnvironmentStateOf(baseState);
+    const state = withActiveEnvironmentState(previousEnvironmentState, {
+      activeEnvironmentId: targetThread.environmentId,
+      threadIds: [...previousEnvironmentState.threadIds, sourceThread.id],
+      threadIdsByProjectId: {
+        ...previousEnvironmentState.threadIdsByProjectId,
+        [targetThread.projectId]: [targetThread.id, sourceThread.id],
+      },
+      threadShellById: {
+        ...previousEnvironmentState.threadShellById,
+        [sourceThread.id]: {
+          id: sourceThread.id,
+          environmentId: sourceThread.environmentId,
+          codexThreadId: sourceThread.codexThreadId,
+          projectId: sourceThread.projectId,
+          title: sourceThread.title,
+          modelSelection: sourceThread.modelSelection,
+          runtimeMode: sourceThread.runtimeMode,
+          interactionMode: sourceThread.interactionMode,
+          error: sourceThread.error,
+          createdAt: sourceThread.createdAt,
+          archivedAt: sourceThread.archivedAt,
+          updatedAt: sourceThread.updatedAt,
+          branch: sourceThread.branch,
+          worktreePath: sourceThread.worktreePath,
+        },
+      },
+      threadSessionById: {
+        ...previousEnvironmentState.threadSessionById,
+        [sourceThread.id]: sourceThread.session,
+      },
+      threadTurnStateById: {
+        ...previousEnvironmentState.threadTurnStateById,
+        [sourceThread.id]: {
+          latestTurn: sourceThread.latestTurn,
+        },
+      },
+      sidebarThreadSummaryById: {
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread, {
+          hasActionableProposedPlan: true,
+        }),
+        [sourceThread.id]: makeSidebarSummaryFromThread(sourceThread),
+      },
+    });
+
+    const next = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(next).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("refreshes dependent plan badges when the source thread later loads", () => {
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-source-later"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: ThreadId.make("thread-source-later"),
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const sourceThread = makeThread({
+      id: ThreadId.make("thread-source-later"),
+      updatedAt: "2026-02-13T00:00:03.000Z",
+      proposedPlans: [
+        {
+          id: "plan-source",
+          turnId: TurnId.make("turn-source"),
+          planMarkdown: "Use the source thread plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:03.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(targetThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread),
+      },
+    });
+
+    const afterTargetDetail = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterTargetDetail).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(false);
+
+    const afterSourceDetail = syncServerThreadDetail(
+      afterTargetDetail,
+      makeOrchestrationThreadFromThread(sourceThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      sourceThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSourceDetail).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+  });
+
+  it("invalidates dependent plan badges when the source thread disappears in a shell snapshot", () => {
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-source-removed"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: ThreadId.make("thread-source-removed"),
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const sourceThread = makeThread({
+      id: ThreadId.make("thread-source-removed"),
+      updatedAt: "2026-02-13T00:00:03.000Z",
+      proposedPlans: [
+        {
+          id: "plan-source",
+          turnId: TurnId.make("turn-source"),
+          planMarkdown: "Use the source thread plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:03.000Z",
+        },
+      ],
+    });
+    const baseState = makeState(sourceThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        ...localEnvironmentStateOf(baseState).sidebarThreadSummaryById,
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread),
+      },
+    });
+
+    const afterTargetDetail = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterTargetDetail).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+
+    const afterSourceRemoval = syncServerShellSnapshot(
+      afterTargetDetail,
+      makeShellSnapshotFromThread(targetThread, {
+        hasActionableProposedPlan: true,
+      }),
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSourceRemoval).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(false);
+  });
+
+  it("clears a cross-thread plan badge when the source thread is loaded but the referenced plan is gone", () => {
+    const sourceThread = makeThread({
+      id: ThreadId.make("thread-source-pruned-plan"),
+      updatedAt: "2026-02-13T00:00:03.000Z",
+      proposedPlans: [
+        {
+          id: "plan-source",
+          turnId: TurnId.make("turn-source"),
+          planMarkdown: "Use the source thread plan",
+          implementedAt: null,
+          implementationThreadId: null,
+          createdAt: "2026-02-13T00:00:01.000Z",
+          updatedAt: "2026-02-13T00:00:03.000Z",
+        },
+      ],
+    });
+    const targetThread = makeThread({
+      id: ThreadId.make("thread-target-pruned-plan"),
+      updatedAt: "2026-02-13T00:00:02.000Z",
+      session: {
+        provider: "codex",
+        status: "running",
+        orchestrationStatus: "running",
+        activeTurnId: TurnId.make("turn-impl"),
+        createdAt: "2026-02-13T00:00:02.000Z",
+        updatedAt: "2026-02-13T00:00:02.000Z",
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-impl"),
+        state: "running",
+        requestedAt: "2026-02-13T00:00:02.000Z",
+        startedAt: "2026-02-13T00:00:02.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+        sourceProposedPlan: {
+          threadId: sourceThread.id,
+          planId: "plan-source",
+        },
+      },
+      proposedPlans: [],
+    });
+    const baseState = makeState(sourceThread);
+    const state = withActiveEnvironmentState(localEnvironmentStateOf(baseState), {
+      activeEnvironmentId: targetThread.environmentId,
+      sidebarThreadSummaryById: {
+        ...localEnvironmentStateOf(baseState).sidebarThreadSummaryById,
+        [targetThread.id]: makeSidebarSummaryFromThread(targetThread),
+      },
+    });
+
+    const afterTargetDetail = syncServerThreadDetail(
+      state,
+      makeOrchestrationThreadFromThread(targetThread) as unknown as Parameters<
+        typeof syncServerThreadDetail
+      >[1],
+      targetThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterTargetDetail).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(true);
+
+    const afterSourcePrune = syncServerThreadDetail(
+      afterTargetDetail,
+      makeOrchestrationThreadFromThread({
+        ...sourceThread,
+        proposedPlans: [],
+      }) as unknown as Parameters<typeof syncServerThreadDetail>[1],
+      sourceThread.environmentId,
+    );
+
+    expect(
+      localEnvironmentStateOf(afterSourcePrune).sidebarThreadSummaryById[targetThread.id]
+        ?.hasActionableProposedPlan,
+    ).toBe(false);
   });
 });

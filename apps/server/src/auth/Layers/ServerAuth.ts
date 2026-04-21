@@ -6,9 +6,10 @@ import {
   type AuthSessionState,
   type AuthWebSocketTokenResult,
 } from "@t3tools/contracts";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Effect, Layer, Option, Result } from "effect";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
+import { ServerConfig } from "../../config.ts";
 import { AuthControlPlane } from "../Services/AuthControlPlane.ts";
 import { ServerAuthPolicyLive } from "./ServerAuthPolicy.ts";
 import { BootstrapCredentialService } from "../Services/BootstrapCredentialService.ts";
@@ -25,6 +26,7 @@ import {
   SessionCredentialService,
 } from "../Services/SessionCredentialService.ts";
 import { AuthControlPlaneLive, AuthCoreLive } from "./AuthControlPlane.ts";
+import { resolveLegacySessionCookieNames } from "../utils.ts";
 
 type BootstrapExchangeResult = {
   readonly response: AuthBootstrapResult;
@@ -33,19 +35,33 @@ type BootstrapExchangeResult = {
 
 const AUTHORIZATION_PREFIX = "Bearer ";
 const WEBSOCKET_TOKEN_QUERY_PARAM = "wsToken";
+const SESSION_COOKIE_CLEARABLE_ERROR_CODES = new Set([
+  "invalid_session",
+  "expired_session",
+  "revoked_session",
+]);
 
 export function toBootstrapExchangeAuthError(cause: BootstrapCredentialError): AuthError {
   if (cause.status === 500) {
     return new AuthError({
       message: "Failed to validate bootstrap credential.",
       status: 500,
+      code: cause.code ?? "internal_error",
+      retryable: true,
       cause,
     });
   }
 
   return new AuthError({
-    message: "Invalid bootstrap credential.",
+    message:
+      cause.code === "expired_bootstrap_credential"
+        ? "Bootstrap credential expired."
+        : cause.code === "unavailable_bootstrap_credential"
+          ? "Bootstrap credential is no longer available."
+          : "Invalid bootstrap credential.",
     status: 401,
+    code: cause.code ?? "invalid_bootstrap_credential",
+    retryable: false,
     cause,
   });
 }
@@ -60,11 +76,13 @@ function parseBearerToken(request: HttpServerRequest.HttpServerRequest): string 
 }
 
 export const makeServerAuth = Effect.gen(function* () {
+  const config = yield* ServerConfig;
   const policy = yield* ServerAuthPolicy;
   const bootstrapCredentials = yield* BootstrapCredentialService;
   const authControlPlane = yield* AuthControlPlane;
   const sessions = yield* SessionCredentialService;
   const descriptor = yield* policy.getDescriptor();
+  const legacySessionCookieNames = resolveLegacySessionCookieNames({ port: config.port });
 
   const authenticateToken = (token: string): Effect.Effect<AuthenticatedSession, AuthError> =>
     sessions.verify(token).pipe(
@@ -77,6 +95,7 @@ export const makeServerAuth = Effect.gen(function* () {
       ),
       Effect.map((session) => ({
         sessionId: session.sessionId,
+        token: session.token,
         subject: session.subject,
         method: session.method,
         role: session.role,
@@ -87,24 +106,143 @@ export const makeServerAuth = Effect.gen(function* () {
           new AuthError({
             message: "Unauthorized request.",
             status: 401,
+            code: cause.code ?? "invalid_session",
+            retryable: false,
             cause,
           }),
       ),
     );
 
+  const getPresentSessionCookieNames = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): ReadonlyArray<string> => {
+    const cookieNames = new Set<string>();
+    for (const cookieName of [sessions.cookieName, ...legacySessionCookieNames]) {
+      const cookieValue = request.cookies[cookieName];
+      if (typeof cookieValue === "string") {
+        cookieNames.add(cookieName);
+      }
+    }
+    return Array.from(cookieNames);
+  };
+
+  const getSessionCookieCredentials = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): ReadonlyArray<string> => {
+    const credentials: string[] = [];
+    for (const cookieName of [sessions.cookieName, ...legacySessionCookieNames]) {
+      const cookieValue = request.cookies[cookieName];
+      if (typeof cookieValue === "string" && cookieValue.length > 0) {
+        credentials.push(cookieValue);
+      }
+    }
+    return credentials;
+  };
+
+  const attachSessionCookieClears = (
+    error: AuthError,
+    sessionCookieNamesToClear: ReadonlyArray<string>,
+  ) => {
+    if (
+      error.status !== 401 ||
+      sessionCookieNamesToClear.length === 0 ||
+      !error.code ||
+      !SESSION_COOKIE_CLEARABLE_ERROR_CODES.has(error.code)
+    ) {
+      return error;
+    }
+
+    return new AuthError({
+      message: error.message,
+      status: error.status,
+      ...(error.code ? { code: error.code } : {}),
+      ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+      ...(error.cause !== undefined ? { cause: error.cause } : {}),
+      sessionCookieNamesToClear,
+    });
+  };
+
   const authenticateRequest = (request: HttpServerRequest.HttpServerRequest) => {
-    const cookieToken = request.cookies[sessions.cookieName];
+    const presentSessionCookieNames = getPresentSessionCookieNames(request);
+    const cookieTokens = getSessionCookieCredentials(request);
     const bearerToken = parseBearerToken(request);
-    const credential = cookieToken ?? bearerToken;
-    if (!credential) {
+    if (cookieTokens.length === 0 && !bearerToken) {
+      return Effect.fail(
+        new AuthError({
+          message:
+            presentSessionCookieNames.length > 0
+              ? "Unauthorized request."
+              : "Authentication required.",
+          status: 401,
+          code:
+            presentSessionCookieNames.length > 0 ? "invalid_session" : "authentication_required",
+          retryable: false,
+          ...(presentSessionCookieNames.length > 0
+            ? { sessionCookieNamesToClear: presentSessionCookieNames }
+            : {}),
+        }),
+      );
+    }
+
+    if (cookieTokens.length > 0) {
+      return Effect.gen(function* () {
+        let lastClearableError: AuthError | null = null;
+
+        for (const cookieToken of cookieTokens) {
+          const result = yield* Effect.result(authenticateToken(cookieToken));
+          if (Result.isSuccess(result)) {
+            return result.success;
+          }
+
+          const error = result.failure;
+
+          if (
+            error.status === 401 &&
+            error.code &&
+            SESSION_COOKIE_CLEARABLE_ERROR_CODES.has(error.code)
+          ) {
+            lastClearableError = error;
+            continue;
+          }
+
+          return yield* error;
+        }
+
+        if (lastClearableError) {
+          if (bearerToken) {
+            return yield* authenticateToken(bearerToken).pipe(
+              Effect.mapError((error) =>
+                attachSessionCookieClears(error, presentSessionCookieNames),
+              ),
+            );
+          }
+
+          return yield* attachSessionCookieClears(lastClearableError, presentSessionCookieNames);
+        }
+
+        return yield* new AuthError({
+          message: "Unauthorized request.",
+          status: 401,
+          code: "invalid_session",
+          retryable: false,
+        });
+      });
+    }
+
+    if (!bearerToken) {
       return Effect.fail(
         new AuthError({
           message: "Authentication required.",
           status: 401,
+          code: "authentication_required",
+          retryable: false,
         }),
       );
     }
-    return authenticateToken(credential);
+
+    return authenticateToken(bearerToken).pipe(
+      Effect.mapError((error) => attachSessionCookieClears(error, presentSessionCookieNames)),
+    );
   };
 
   const getSessionState: ServerAuthShape["getSessionState"] = (request) =>
@@ -149,6 +287,8 @@ export const makeServerAuth = Effect.gen(function* () {
               (cause) =>
                 new AuthError({
                   message: "Failed to issue authenticated session.",
+                  code: "internal_error",
+                  retryable: true,
                   cause,
                 }),
             ),
@@ -188,6 +328,8 @@ export const makeServerAuth = Effect.gen(function* () {
                 (cause) =>
                   new AuthError({
                     message: "Failed to issue authenticated session.",
+                    code: "internal_error",
+                    retryable: true,
                     cause,
                   }),
               ),
@@ -217,6 +359,8 @@ export const makeServerAuth = Effect.gen(function* () {
           (cause) =>
             new AuthError({
               message: "Failed to issue pairing credential.",
+              code: "internal_error",
+              retryable: true,
               cause,
             }),
         ),
@@ -242,6 +386,8 @@ export const makeServerAuth = Effect.gen(function* () {
           (cause) =>
             new AuthError({
               message: "Failed to load pairing links.",
+              code: "internal_error",
+              retryable: true,
               cause,
             }),
         ),
@@ -253,6 +399,8 @@ export const makeServerAuth = Effect.gen(function* () {
         (cause) =>
           new AuthError({
             message: "Failed to revoke pairing link.",
+            code: "internal_error",
+            retryable: true,
             cause,
           }),
       ),
@@ -264,6 +412,8 @@ export const makeServerAuth = Effect.gen(function* () {
         (cause) =>
           new AuthError({
             message: "Failed to load paired clients.",
+            code: "internal_error",
+            retryable: true,
             cause,
           }),
       ),
@@ -286,6 +436,8 @@ export const makeServerAuth = Effect.gen(function* () {
         return yield* new AuthError({
           message: "Use revoke other clients to keep the current owner session active.",
           status: 403,
+          code: "forbidden",
+          retryable: false,
         });
       }
       return yield* authControlPlane.revokeSession(targetSessionId).pipe(
@@ -293,6 +445,8 @@ export const makeServerAuth = Effect.gen(function* () {
           (cause) =>
             new AuthError({
               message: "Failed to revoke client session.",
+              code: "internal_error",
+              retryable: true,
               cause,
             }),
         ),
@@ -307,6 +461,8 @@ export const makeServerAuth = Effect.gen(function* () {
         (cause) =>
           new AuthError({
             message: "Failed to revoke other client sessions.",
+            code: "internal_error",
+            retryable: true,
             cause,
           }),
       ),
@@ -329,6 +485,8 @@ export const makeServerAuth = Effect.gen(function* () {
         (cause) =>
           new AuthError({
             message: "Failed to issue websocket token.",
+            code: "internal_error",
+            retryable: true,
             cause,
           }),
       ),
@@ -350,6 +508,7 @@ export const makeServerAuth = Effect.gen(function* () {
           return yield* sessions.verifyWebSocketToken(websocketToken).pipe(
             Effect.map((session) => ({
               sessionId: session.sessionId,
+              token: session.token,
               subject: session.subject,
               method: session.method,
               role: session.role,
@@ -360,6 +519,8 @@ export const makeServerAuth = Effect.gen(function* () {
                 new AuthError({
                   message: "Unauthorized request.",
                   status: 401,
+                  code: cause.code ?? "invalid_session",
+                  retryable: false,
                   cause,
                 }),
             ),

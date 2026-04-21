@@ -24,6 +24,8 @@ const makeProjectionThreadSessionRepository = Effect.gen(function* () {
           status,
           provider_name,
           runtime_mode,
+          owner,
+          tui_resume_command,
           active_turn_id,
           last_error,
           updated_at
@@ -33,6 +35,8 @@ const makeProjectionThreadSessionRepository = Effect.gen(function* () {
           ${row.status},
           ${row.providerName},
           ${row.runtimeMode},
+          ${row.owner},
+          ${row.tuiResumeCommand},
           ${row.activeTurnId},
           ${row.lastError},
           ${row.updatedAt}
@@ -42,6 +46,8 @@ const makeProjectionThreadSessionRepository = Effect.gen(function* () {
           status = excluded.status,
           provider_name = excluded.provider_name,
           runtime_mode = excluded.runtime_mode,
+          owner = excluded.owner,
+          tui_resume_command = excluded.tui_resume_command,
           active_turn_id = excluded.active_turn_id,
           last_error = excluded.last_error,
           updated_at = excluded.updated_at
@@ -58,6 +64,8 @@ const makeProjectionThreadSessionRepository = Effect.gen(function* () {
           status,
           provider_name AS "providerName",
           runtime_mode AS "runtimeMode",
+          owner,
+          tui_resume_command AS "tuiResumeCommand",
           active_turn_id AS "activeTurnId",
           last_error AS "lastError",
           updated_at AS "updatedAt"

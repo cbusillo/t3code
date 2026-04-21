@@ -50,10 +50,11 @@ import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { useShallow } from "zustand/react/shallow";
 import {
   selectProjectsAcrossEnvironments,
-  selectThreadShellsAcrossEnvironments,
+  selectSidebarThreadsAcrossEnvironments,
   useStore,
 } from "../../store";
 import { formatRelativeTime, formatRelativeTimeLabel } from "../../timestampFormat";
+import { isTuiOwnedSession } from "../../lib/threadOwnership";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -227,6 +228,64 @@ function getProviderSummary(provider: ServerProvider | undefined) {
 function getProviderVersionLabel(version: string | null | undefined) {
   if (!version) return null;
   return version.startsWith("v") ? version : `v${version}`;
+}
+
+function getProviderBinaryRevisionLabel(binary: ServerProvider["binary"] | null | undefined) {
+  if (!binary) {
+    return null;
+  }
+
+  const suffix = binary.dirty ? " (dirty)" : "";
+  if (binary.branch && binary.revision) {
+    return `${binary.branch} @ ${binary.revision}${suffix}`;
+  }
+  if (binary.revision) {
+    return `${binary.revision}${suffix}`;
+  }
+  if (binary.branch) {
+    return `${binary.branch}${suffix}`;
+  }
+  return binary.dirty ? `Dirty working tree${suffix}` : null;
+}
+
+function ProviderBinaryDetails({
+  binary,
+}: {
+  binary: ServerProvider["binary"] | null | undefined;
+}) {
+  if (!binary) {
+    return null;
+  }
+
+  const revisionLabel = getProviderBinaryRevisionLabel(binary);
+  if (!binary.resolvedPath && !binary.repositoryRoot && !revisionLabel) {
+    return null;
+  }
+
+  return (
+    <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+      {binary.resolvedPath ? (
+        <div>
+          <span className="font-medium text-foreground/80">Resolved executable:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">{binary.resolvedPath}</code>
+        </div>
+      ) : null}
+      {binary.repositoryRoot ? (
+        <div>
+          <span className="font-medium text-foreground/80">Repository:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">
+            {binary.repositoryRoot}
+          </code>
+        </div>
+      ) : null}
+      {revisionLabel ? (
+        <div>
+          <span className="font-medium text-foreground/80">Revision:</span>{" "}
+          <code className="inline-block whitespace-pre-wrap break-all">{revisionLabel}</code>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function ProviderLastChecked({ lastCheckedAt }: { lastCheckedAt: string | null }) {
@@ -816,6 +875,7 @@ export function GeneralSettingsPanel() {
       providerConfig,
       statusStyle: PROVIDER_STATUS_STYLES[statusKey],
       summary,
+      binary: liveProvider?.binary ?? null,
       versionLabel: getProviderVersionLabel(liveProvider?.version),
     };
   });
@@ -1319,6 +1379,7 @@ export function GeneralSettingsPanel() {
                         <span className="mt-1 block text-xs text-muted-foreground">
                           {providerCard.binaryDescription}
                         </span>
+                        <ProviderBinaryDetails binary={providerCard.binary} />
                       </label>
                     </div>
 
@@ -1676,7 +1737,7 @@ export function GeneralSettingsPanel() {
 
 export function ArchivedThreadsPanel() {
   const projects = useStore(useShallow(selectProjectsAcrossEnvironments));
-  const threads = useStore(useShallow(selectThreadShellsAcrossEnvironments));
+  const threads = useStore(useShallow(selectSidebarThreadsAcrossEnvironments));
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const archivedGroups = useMemo(() => {
     return projects
@@ -1694,13 +1755,17 @@ export function ArchivedThreadsPanel() {
   }, [projects, threads]);
 
   const handleArchivedThreadContextMenu = useCallback(
-    async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
+    async (
+      threadRef: ScopedThreadRef,
+      position: { x: number; y: number },
+      deleteDisabled: boolean,
+    ) => {
       const api = readLocalApi();
       if (!api) return;
       const clicked = await api.contextMenu.show(
         [
           { id: "unarchive", label: "Unarchive" },
-          { id: "delete", label: "Delete", destructive: true },
+          { id: "delete", label: "Delete", destructive: true, disabled: deleteDisabled },
         ],
         position,
       );
@@ -1754,12 +1819,14 @@ export function ArchivedThreadsPanel() {
                 className="flex items-center justify-between gap-3 border-t border-border px-4 py-3 first:border-t-0 sm:px-5"
                 onContextMenu={(event) => {
                   event.preventDefault();
+                  const threadReadOnly = isTuiOwnedSession(thread.session);
                   void handleArchivedThreadContextMenu(
                     scopeThreadRef(thread.environmentId, thread.id),
                     {
                       x: event.clientX,
                       y: event.clientY,
                     },
+                    threadReadOnly,
                   );
                 }}
               >

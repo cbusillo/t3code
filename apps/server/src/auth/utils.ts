@@ -2,17 +2,21 @@ import type { AuthClientMetadata, AuthClientMetadataDeviceType } from "@t3tools/
 import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as Crypto from "node:crypto";
 
-const SESSION_COOKIE_NAME = "t3_session";
+export const SESSION_COOKIE_NAME = "t3_session";
 
-export function resolveSessionCookieName(input: {
-  readonly mode: "web" | "desktop";
+function normalizeCookieScopeSegment(value: string): string {
+  const normalized = Crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
+  return normalized.length > 0 ? normalized : "default";
+}
+
+export function resolveSessionCookieName(input: { readonly stateDir: string }): string {
+  return `${SESSION_COOKIE_NAME}_${normalizeCookieScopeSegment(input.stateDir)}`;
+}
+
+export function resolveLegacySessionCookieNames(input: {
   readonly port: number;
-}): string {
-  if (input.mode !== "desktop") {
-    return SESSION_COOKIE_NAME;
-  }
-
-  return `${SESSION_COOKIE_NAME}_${input.port}`;
+}): ReadonlyArray<string> {
+  return [SESSION_COOKIE_NAME, `${SESSION_COOKIE_NAME}_${input.port}`];
 }
 
 export function base64UrlEncode(input: string | Uint8Array): string {
