@@ -19,6 +19,13 @@ export const SERVER_PROVIDER_CAPABILITIES_BY_PROVIDER: Record<
     conversationRollback: "unsupported",
     interactionModes: ["default"],
   },
+  cursor: DEFAULT_SERVER_PROVIDER_CAPABILITIES,
+  opencode: {
+    selectableForChat: true,
+    sessionModelSwitch: "in-session",
+    conversationRollback: "unsupported",
+    interactionModes: ["default"],
+  },
 };
 
 export function resolveServerProviderCapabilities(

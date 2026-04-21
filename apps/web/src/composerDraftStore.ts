@@ -1,8 +1,11 @@
 import {
+  CURSOR_REASONING_OPTIONS,
+  DEFAULT_MODEL_BY_PROVIDER,
+  type CursorModelOptions,
+  type CursorReasoningOption,
   ClaudeAgentEffort,
   CodexReasoningEffort,
   type EveryCodeReasoningEffort,
-  DEFAULT_MODEL_BY_PROVIDER,
   type EnvironmentId,
   ModelSelection,
   ProjectId,
@@ -26,7 +29,7 @@ import {
 import * as Schema from "effect/Schema";
 import * as Equal from "effect/Equal";
 import { DeepMutable } from "effect/Types";
-import { buildModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
+import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { useMemo } from "react";
 import { getLocalStorageItem } from "./hooks/useLocalStorage";
 import { resolveAppModelSelection } from "./modelSelection";
@@ -342,6 +345,7 @@ interface ComposerDraftStoreState {
     provider: ProviderKind,
     nextProviderOptions: ProviderModelOptions[ProviderKind] | null | undefined,
     options?: {
+      model?: string | null | undefined;
       persistSticky?: boolean;
     },
   ) => void;
@@ -528,7 +532,13 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
 }
 
 function normalizeProviderKind(value: unknown): ProviderKind | null {
-  return value === "codex" || value === "claudeAgent" || value === "everyCode" ? value : null;
+  return value === "codex" ||
+    value === "claudeAgent" ||
+    value === "everyCode" ||
+    value === "cursor" ||
+    value === "opencode"
+    ? value
+    : null;
 }
 
 function normalizeProviderModelOptions(
@@ -549,11 +559,22 @@ function normalizeProviderModelOptions(
     candidate?.everyCode && typeof candidate.everyCode === "object"
       ? (candidate.everyCode as Record<string, unknown>)
       : null;
+  const cursorCandidate =
+    candidate?.cursor && typeof candidate.cursor === "object"
+      ? (candidate.cursor as Record<string, unknown>)
+      : null;
+  const openCodeCandidate =
+    candidate?.opencode && typeof candidate.opencode === "object"
+      ? (candidate.opencode as Record<string, unknown>)
+      : null;
 
-  const codexReasoningEffort = Schema.is(CodexReasoningEffort)(codexCandidate?.reasoningEffort)
+  const isCodexReasoningEffort = Schema.is(CodexReasoningEffort);
+  const isClaudeAgentEffort = Schema.is(ClaudeAgentEffort);
+
+  const codexReasoningEffort = isCodexReasoningEffort(codexCandidate?.reasoningEffort)
     ? codexCandidate.reasoningEffort
     : provider === "codex"
-      ? Schema.is(CodexReasoningEffort)(legacy?.effort)
+      ? isCodexReasoningEffort(legacy?.effort)
         ? legacy.effort
         : undefined
       : undefined;
@@ -580,7 +601,7 @@ function normalizeProviderModelOptions(
       : claudeCandidate?.thinking === false
         ? false
         : undefined;
-  const claudeEffort = Schema.is(ClaudeAgentEffort)(claudeCandidate?.effort)
+  const claudeEffort = isClaudeAgentEffort(claudeCandidate?.effort)
     ? claudeCandidate.effort
     : undefined;
   const claudeFastMode =
@@ -620,13 +641,68 @@ function normalizeProviderModelOptions(
       ? { reasoningEffort: everyCodeReasoningEffort }
       : undefined;
 
-  if (!codex && !claude && !everyCode) {
+  const cursorReasoningRaw = cursorCandidate?.reasoning;
+  const cursorReasoning: CursorReasoningOption | undefined =
+    typeof cursorReasoningRaw === "string" &&
+    (CURSOR_REASONING_OPTIONS as readonly string[]).includes(cursorReasoningRaw)
+      ? (cursorReasoningRaw as CursorReasoningOption)
+      : undefined;
+  const cursorFastMode =
+    cursorCandidate?.fastMode === true
+      ? true
+      : cursorCandidate?.fastMode === false
+        ? false
+        : undefined;
+  const cursorThinking =
+    cursorCandidate?.thinking === true
+      ? true
+      : cursorCandidate?.thinking === false
+        ? false
+        : undefined;
+  const cursorContextWindow =
+    typeof cursorCandidate?.contextWindow === "string" && cursorCandidate.contextWindow.length > 0
+      ? cursorCandidate.contextWindow
+      : undefined;
+
+  const cursor: CursorModelOptions | undefined =
+    cursorCandidate !== null
+      ? (() => {
+          const nextCursor = {
+            ...(cursorReasoning ? { reasoning: cursorReasoning } : {}),
+            ...(cursorFastMode !== undefined ? { fastMode: cursorFastMode } : {}),
+            ...(cursorThinking !== undefined ? { thinking: cursorThinking } : {}),
+            ...(cursorContextWindow !== undefined ? { contextWindow: cursorContextWindow } : {}),
+          } satisfies CursorModelOptions;
+          return Object.keys(nextCursor).length > 0 ? nextCursor : undefined;
+        })()
+      : undefined;
+
+  const openCodeVariant =
+    typeof openCodeCandidate?.variant === "string" && openCodeCandidate.variant.length > 0
+      ? openCodeCandidate.variant
+      : undefined;
+  const openCodeAgent =
+    typeof openCodeCandidate?.agent === "string" && openCodeCandidate.agent.length > 0
+      ? openCodeCandidate.agent
+      : undefined;
+  const opencode =
+    openCodeVariant !== undefined || openCodeAgent !== undefined
+      ? {
+          ...(openCodeVariant !== undefined ? { variant: openCodeVariant } : {}),
+          ...(openCodeAgent !== undefined ? { agent: openCodeAgent } : {}),
+        }
+      : undefined;
+
+  if (!codex && !claude && !everyCode && cursor === undefined && !opencode) {
     return null;
   }
   return {
     ...(codex ? { codex } : {}),
     ...(claude ? { claudeAgent: claude } : {}),
     ...(everyCode ? { everyCode } : {}),
+    ...(everyCode ? { everyCode } : {}),
+    ...(cursor !== undefined ? { cursor } : {}),
+    ...(opencode ? { opencode } : {}),
   };
 }
 
@@ -657,13 +733,8 @@ function normalizeModelSelection(
     provider,
     provider === "codex" ? legacy?.legacyCodex : undefined,
   );
-  const options =
-    provider === "codex"
-      ? modelOptions?.codex
-      : provider === "everyCode"
-        ? modelOptions?.everyCode
-        : modelOptions?.claudeAgent;
-  return buildModelSelection(provider, model, options);
+  const options = modelOptions?.[provider];
+  return createModelSelection(provider, model, options);
 }
 
 // ── Legacy sync helpers (used only during migration from v2 storage) ──
@@ -676,7 +747,7 @@ function legacySyncModelSelectionOptions(
     return null;
   }
   const options = modelOptions?.[modelSelection.provider];
-  return buildModelSelection(modelSelection.provider, modelSelection.model, options);
+  return createModelSelection(modelSelection.provider, modelSelection.model, options);
 }
 
 function legacyMergeModelSelectionIntoProviderModelOptions(
@@ -720,10 +791,10 @@ function legacyToModelSelectionByProvider(
   const result: Partial<Record<ProviderKind, ModelSelection>> = {};
   // Add entries from the options bag (for non-active providers)
   if (modelOptions) {
-    for (const provider of ["codex", "claudeAgent", "everyCode"] as const) {
+    for (const provider of ["codex", "claudeAgent", "everyCode", "cursor", "opencode"] as const) {
       const options = modelOptions[provider];
       if (options && Object.keys(options).length > 0) {
-        result[provider] = buildModelSelection(
+        result[provider] = createModelSelection(
           provider,
           modelSelection?.provider === provider
             ? modelSelection.model
@@ -785,6 +856,15 @@ function revokeObjectPreviewUrl(previewUrl: string): void {
     return;
   }
   URL.revokeObjectURL(previewUrl);
+}
+
+function revokeDraftThreadPreviewUrls(draft: ComposerThreadDraftState | undefined): void {
+  if (!draft) {
+    return;
+  }
+  for (const image of draft.images) {
+    revokeObjectPreviewUrl(image.previewUrl);
+  }
 }
 
 function normalizePersistedAttachment(value: unknown): PersistedComposerImageAttachment | null {
@@ -1106,7 +1186,8 @@ function removeDraftThreadReferences(
   ) as Record<string, string>;
   const { [threadKey]: _removedDraftThread, ...restDraftThreadsByThreadKey } =
     state.draftThreadsByThreadKey;
-  const { [threadKey]: _removedComposerDraft, ...restDraftsByThreadKey } = state.draftsByThreadKey;
+  const { [threadKey]: removedComposerDraft, ...restDraftsByThreadKey } = state.draftsByThreadKey;
+  revokeDraftThreadPreviewUrls(removedComposerDraft);
   return {
     draftsByThreadKey: restDraftsByThreadKey,
     draftThreadsByThreadKey: restDraftThreadsByThreadKey,
@@ -2073,12 +2154,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
-          const existing = get().draftsByThreadKey[threadKey];
-          if (existing) {
-            for (const image of existing.images) {
-              revokeObjectPreviewUrl(image.previewUrl);
-            }
-          }
           set((state) => {
             const hasDraftThread = state.draftThreadsByThreadKey[threadKey] !== undefined;
             const hasLogicalProjectMapping = Object.values(
@@ -2221,7 +2296,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextMap[normalized.provider] = normalized;
               } else {
                 // No options in selection → preserve existing options, update provider+model
-                nextMap[normalized.provider] = buildModelSelection(
+                nextMap[normalized.provider] = createModelSelection(
                   normalized.provider,
                   normalized.model,
                   current?.options,
@@ -2262,13 +2337,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             const base = existing ?? createEmptyThreadDraft();
             const nextMap = { ...base.modelSelectionByProvider };
-            for (const provider of ["codex", "claudeAgent", "everyCode"] as const) {
+            for (const provider of [
+              "codex",
+              "claudeAgent",
+              "everyCode",
+              "cursor",
+              "opencode",
+            ] as const) {
               // Only touch providers explicitly present in the input
               if (!normalizedOpts || !(provider in normalizedOpts)) continue;
               const opts = normalizedOpts[provider];
               const current = nextMap[provider];
               if (opts) {
-                nextMap[provider] = buildModelSelection(
+                nextMap[provider] = createModelSelection(
                   provider,
                   current?.model ?? DEFAULT_MODEL_BY_PROVIDER[provider],
                   opts,
@@ -2304,6 +2385,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (normalizedProvider === null) {
             return;
           }
+          const fallbackModel =
+            normalizeModelSlug(options?.model, normalizedProvider) ??
+            DEFAULT_MODEL_BY_PROVIDER[normalizedProvider];
           // Normalize just this provider's options
           const normalizedOpts = normalizeProviderModelOptions(
             { [normalizedProvider]: nextProviderOptions },
@@ -2319,9 +2403,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextMap = { ...base.modelSelectionByProvider };
             const currentForProvider = nextMap[normalizedProvider];
             if (providerOpts) {
-              nextMap[normalizedProvider] = buildModelSelection(
+              nextMap[normalizedProvider] = createModelSelection(
                 normalizedProvider,
-                currentForProvider?.model ?? DEFAULT_MODEL_BY_PROVIDER[normalizedProvider],
+                currentForProvider?.model ?? fallbackModel,
                 providerOpts,
               );
             } else if (currentForProvider?.options) {
@@ -2337,13 +2421,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               const stickyBase =
                 nextStickyMap[normalizedProvider] ??
                 base.modelSelectionByProvider[normalizedProvider] ??
-                buildModelSelection(
-                  normalizedProvider,
-                  DEFAULT_MODEL_BY_PROVIDER[normalizedProvider],
-                  undefined,
-                );
+                createModelSelection(normalizedProvider, fallbackModel);
               if (providerOpts) {
-                nextStickyMap[normalizedProvider] = buildModelSelection(
+                nextStickyMap[normalizedProvider] = createModelSelection(
                   normalizedProvider,
                   stickyBase.model,
                   providerOpts,

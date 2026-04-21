@@ -76,6 +76,8 @@ const providerNativeActivityRegistry: Record<ProviderKind, ProviderNativeActivit
   codex: defaultPresenter,
   claudeAgent: defaultPresenter,
   everyCode: defaultPresenter,
+  cursor: defaultPresenter,
+  opencode: defaultPresenter,
 };
 
 export function readProviderNativeActivityPresentation(

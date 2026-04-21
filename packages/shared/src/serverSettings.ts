@@ -1,7 +1,15 @@
-import { ServerSettings, type ServerSettingsPatch } from "@t3tools/contracts";
+import {
+  ServerSettings,
+  type ClaudeModelOptions,
+  type CodexModelOptions,
+  type EveryCodeModelOptions,
+  type CursorModelOptions,
+  type OpenCodeModelOptions,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
 import { Schema } from "effect";
 import { deepMerge } from "./Struct.ts";
-import { buildModelSelection } from "./model.ts";
+import { createModelSelection } from "./model.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 
 const ServerSettingsJson = fromLenientJson(ServerSettings);
@@ -47,6 +55,9 @@ function shouldReplaceTextGenerationModelSelection(
   return Boolean(patch && (patch.provider !== undefined || patch.model !== undefined));
 }
 
+const withModelSelectionOptions = <Options>(options: Options | undefined) =>
+  options ? { options } : {};
+
 /**
  * Applies a server settings patch while treating textGenerationModelSelection as
  * replace-on-provider/model updates. This prevents stale nested options from
@@ -62,12 +73,30 @@ export function applyServerSettingsPatch(
     return next;
   }
 
+  const provider = selectionPatch.provider ?? current.textGenerationModelSelection.provider;
+  const model = selectionPatch.model ?? current.textGenerationModelSelection.model;
+
   return {
     ...next,
-    textGenerationModelSelection: buildModelSelection(
-      selectionPatch.provider ?? current.textGenerationModelSelection.provider,
-      selectionPatch.model ?? current.textGenerationModelSelection.model,
-      selectionPatch.options,
+    textGenerationModelSelection: createModelSelection(
+      provider,
+      model,
+      provider === "codex"
+        ? (withModelSelectionOptions(selectionPatch.options as CodexModelOptions | undefined)
+            .options as CodexModelOptions | undefined)
+        : provider === "claudeAgent"
+          ? (withModelSelectionOptions(selectionPatch.options as ClaudeModelOptions | undefined)
+              .options as ClaudeModelOptions | undefined)
+          : provider === "everyCode"
+            ? (withModelSelectionOptions(
+                selectionPatch.options as EveryCodeModelOptions | undefined,
+              ).options as EveryCodeModelOptions | undefined)
+            : provider === "cursor"
+              ? (withModelSelectionOptions(selectionPatch.options as CursorModelOptions | undefined)
+                  .options as CursorModelOptions | undefined)
+              : (withModelSelectionOptions(
+                  selectionPatch.options as OpenCodeModelOptions | undefined,
+                ).options as OpenCodeModelOptions | undefined),
     ),
   };
 }
