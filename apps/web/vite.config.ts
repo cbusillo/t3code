@@ -102,6 +102,7 @@ function resolveProxyAgent(target: string): http.Agent | https.Agent | undefined
 const devHttpProxyTarget = resolveDevHttpProxyTarget(configuredHttpUrl, configuredWsUrl);
 const devWsProxyTarget = resolveDevWsProxyTarget(configuredHttpUrl, configuredWsUrl);
 const devProxyAgent = devHttpProxyTarget ? resolveProxyAgent(devHttpProxyTarget) : undefined;
+const devWsProxyAgent = devWsProxyTarget ? resolveProxyAgent(devWsProxyTarget) : undefined;
 const devProxyEntries = {
   ...(devHttpProxyTarget
     ? {
@@ -126,6 +127,7 @@ const devProxyEntries = {
     ? {
         "/ws": {
           target: devWsProxyTarget,
+          ...(devWsProxyAgent ? { agent: devWsProxyAgent } : {}),
           changeOrigin: true,
           ws: true,
         },
